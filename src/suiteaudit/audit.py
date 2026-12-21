@@ -55,20 +55,27 @@ class AuditResult:
     def verdict(self) -> tuple[str, str]:
         """Suppressed findings never enter the verdict, and a suppression can
         never turn NO DATA into anything else: the two NO DATA checks come
-        first and look only at what was parsed."""
+        first and look only at what was parsed. PASS means every test file
+        was checked, so one that did not parse makes it WARN at best."""
         if self.n_files == 0:
             return "NO DATA", "no test files were found to analyse"
         if self.n_tests == 0:
             return "NO DATA", f"{self.n_files} file(s) parsed, but no tests in them"
         if self.high:
-            return "FAIL", (f"{len(self.high)} test(s) cannot fail for any "
+            n = len({(f.file, f.test) for f in self.high})
+            return "FAIL", (f"{n} test(s) cannot fail for any "
                             f"reason to do with the code under test")
+        reasons = []
         if self.findings:
-            return "WARN", (f"{self.n_failing_tests} test(s) carry a finding "
-                            f"below high severity: they assert nothing, or "
-                            f"carry a dead assertion beside real ones")
-        return "PASS", (f"all {self.n_tests} tests carry an assertion that "
-                        f"depends on the system under test")
+            reasons.append(f"{self.n_failing_tests} test(s) carry a finding "
+                           f"below high severity: they assert nothing, or "
+                           f"carry a dead assertion beside real ones")
+        if self.unparsed:
+            reasons.append(f"{len(self.unparsed)} file(s) could not be parsed "
+                           f"and were not checked")
+        if reasons:
+            return "WARN", "; ".join(reasons)
+        return "PASS", f"none of the {self.n_tests} test(s) carries a finding"
 
     def as_dict(self) -> dict:
         verdict, reason = self.verdict()
@@ -184,9 +191,15 @@ def audit(root: str, skip: set[str] | None = None,
 def audit_paths(paths: Iterable[str], skip: set[str] | None = None,
                 exclude: Sequence[str] = ()) -> AuditResult:
     """Audit several files or trees and merge the results into one verdict."""
+    paths = list(paths)
     total = AuditResult()
     for path in paths:
-        total.merge(audit(path, skip, exclude))
+        result = audit(path, skip, exclude)
+        if len(paths) > 1 and os.path.isdir(path):
+            # Relative to which path? Two trees can both hold a test_api.py.
+            for f in result.findings + result.suppressed:
+                f.file = os.path.join(path, f.file)
+        total.merge(result)
     return total
 
 

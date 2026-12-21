@@ -752,7 +752,7 @@ def test_not_mutated(func):
                          [("empty-test", "low")])
 
     def test_an_empty_body_under_an_inert_decorator_is_still_high(self):
-        for deco in ("@pytest.mark.parametrize('a', [1])", "@pytest.mark.skip",
+        for deco in ("@pytest.mark.parametrize('a', [1])",
                      "@unittest.skipIf(True, 'x')", "@patch('app.x')",
                      "@mock.patch.object(A, 'x')", "@override_settings(DEBUG=True)"):
             src = deco + "\ndef test_x(*a):\n    pass\n"
@@ -1303,6 +1303,162 @@ def test_x():
     assert_true(m.called)
 """
         self.assertEqual(rules(src), ["mock-only"])
+
+
+class TestProductionCodeRunsWithoutACall(unittest.TestCase):
+    """`mock-only` claims that no production code runs. Looking for calls is
+    not enough: each body below runs the project's own code with no call the
+    rule used to see, and every one was reported as a high finding by 0.1.0."""
+
+    BODIES = (
+        ("a module imported in the body", "",
+         ["with patch('registry.register') as cb:", "    import plugin"]),
+        ("a property setter", "widget",
+         ["cb = Mock()", "widget.on_change = cb", "widget.value = 3"]),
+        ("a property setter on self", "self",
+         ["cb = Mock()", "self.widget.value = 3"]),
+        ("__setitem__", "store", ["cb = Mock()", "store['k'] = 1"]),
+        ("__delitem__", "store", ["cb = Mock()", "del store['k']"]),
+        ("__len__ through a builtin", "store", ["cb = Mock()", "len(store)"]),
+        ("__iter__", "stream", ["cb = Mock()", "for _ in stream:", "    pass"]),
+        ("__iadd__", "signal", ["cb = Mock()", "signal += cb"]),
+        ("__lshift__", "signal", ["cb = Mock()", "signal << 3"]),
+        ("a context manager", "pool", ["cb = Mock()", "with pool:", "    pass"]),
+        ("the same object under a second name", "widget",
+         ["cb = Mock()", "w = widget", "w.value = 3"]),
+        ("wraps= hands the mock a real function", "",
+         ["cb = Mock(wraps=parse)", "cb('1')"]),
+        ("side_effect= hands the mock a real function", "",
+         ["cb = Mock(side_effect=parse)", "cb('1')"]),
+        ("side_effect set afterwards", "",
+         ["cb = Mock()", "cb.side_effect = parse", "cb('1')"]),
+    )
+
+    def test_code_that_runs_without_a_call_is_production_code(self):
+        for kind, arg, body in self.BODIES:
+            src = (f"def test_x({arg}):\n"
+                   + "".join(f"    {line}\n" for line in body)
+                   + "    cb.assert_called_once()\n")
+            with self.subTest(kind):
+                self.assertEqual(rules(src), [])
+
+    def test_awaiting_a_fixture_is_production_code(self):
+        src = """
+async def test_x(task):
+    done = AsyncMock()
+    await task
+    done.assert_awaited_once()
+"""
+        self.assertEqual(rules(src), [])
+
+    def test_a_value_that_only_reaches_the_mock_changes_nothing(self):
+        """The other direction: a fixture or a constant handed to the mock is
+        recorded by it, not run, so the test is still nothing but a mock."""
+        for kind, body in (
+                ("argument", ["repo = Mock(spec=Repo)", "repo.save(user)"]),
+                ("attribute of an argument", ["repo = Mock()", "repo.save(user.id)"]),
+                ("return value", ["repo = Mock()", "repo.get.return_value = user",
+                                  "repo.save()"]),
+                ("patched object", ["with patch.object(module, 'x') as repo:",
+                                    "    repo.save(PAYLOAD)"]),
+                ("annotated", ["repo: Repo = Mock()", "repo.save()"]),
+                ("local values", ["repo = Mock()", "rows = [1, 2]",
+                                  "for r in rows:", "    repo.save(r)"]),
+                ("mock library imported in the body",
+                 ["from unittest.mock import Mock", "repo = Mock()",
+                  "repo.save(1)"])):
+            src = ("def test_x(user):\n" + "".join(f"    {line}\n" for line in body)
+                   + "    repo.save.assert_called_once()\n")
+            with self.subTest(kind):
+                self.assertEqual(rules(src), ["mock-only"])
+
+
+class TestAFactoryNameTheFileTookFromElsewhere(unittest.TestCase):
+    """`patch`, `fake` and `stub` are ordinary words. A file that imports
+    `patch` from an HTTP or JSON library, or defines its own `fake`, is not
+    using the mock library, and the result is a real value."""
+
+    def test_patch_imported_from_another_library_is_not_a_mock(self):
+        for line in ("from httpx import patch", "from jsonmerge import apply as patch"):
+            src = line + """
+
+def test_x():
+    result = patch({"a": 1}, {"b": 2})
+    assert result == {"a": 1, "b": 2}
+"""
+            with self.subTest(line):
+                self.assertEqual(rules(src), [])
+
+    def test_a_function_or_class_defined_in_the_file_is_not_a_mock(self):
+        for definition in ("def fake(n):\n    return n + 1\n",
+                           "class Stub:\n    pass\n"):
+            name = definition.split()[1].split("(")[0].rstrip(":")
+            src = f"{definition}\n\ndef test_x():\n    out = {name}(1)\n    assert out == 2\n"
+            with self.subTest(name):
+                self.assertEqual(rules(src), [])
+
+    def test_a_fixture_that_happens_to_carry_the_name_is_not_a_mock(self):
+        for name, body in (("fake", "out = fake(1)\n    assert out == 2"),
+                           ("stub", "cb = Mock()\n    stub.value = 3\n"
+                                    "    cb.assert_called_once_with(3)")):
+            with self.subTest(name):
+                self.assertEqual(rules(f"def test_x({name}):\n    {body}\n"), [])
+
+    def test_the_mock_library_wins_when_both_are_imported(self):
+        # A compatibility shim binds the same name twice.
+        src = """
+try:
+    from unittest.mock import patch
+except ImportError:
+    from compat import patch
+
+
+def test_x():
+    with patch("app.send") as send:
+        send(1)
+    send.assert_called_once_with(1)
+"""
+        self.assertEqual(rules(src), ["mock-only"])
+
+
+class TestSkippedPlaceholder(unittest.TestCase):
+    """`explain empty-test` tells the reader to mark a placeholder skipped. A
+    test marked that way reports as skipped, never as passed, so reporting it
+    as "this test always passes" is wrong."""
+
+    def test_an_empty_body_under_an_unconditional_skip_is_not_reported(self):
+        for deco in ("@pytest.mark.skip", "@pytest.mark.skip(reason='later')",
+                     "@unittest.skip('later')", "@skip('later')"):
+            with self.subTest(deco):
+                self.assertEqual(rules(deco + "\ndef test_x():\n    pass\n"), [])
+
+    def test_a_conditional_skip_still_leaves_an_empty_test(self):
+        for deco in ("@pytest.mark.skipif(WIN, reason='x')", "@unittest.skipIf(WIN, 'x')",
+                     "@unittest.skipUnless(WIN, 'x')"):
+            with self.subTest(deco):
+                self.assertEqual(rules(deco + "\ndef test_x():\n    pass\n"),
+                                 ["empty-test"])
+
+
+class TestRaisingAssertionErrorIsAnAssertion(unittest.TestCase):
+    """`raise AssertionError(...)` is what `assert` compiles to."""
+
+    def test_it_is_not_a_missing_assertion(self):
+        src = "def test_x():\n    if compute() != 3:\n        raise AssertionError('bad')\n"
+        self.assertEqual(rules(src), [])
+
+    def test_it_makes_a_dead_assertion_low_not_high(self):
+        src = """
+def test_x():
+    try:
+        parse("x")
+    except ValueError:
+        assert True
+    else:
+        raise AssertionError("did not raise")
+"""
+        findings, _ = analyse_source(src, "t.py")
+        self.assertEqual([(f.rule, f.severity) for f in findings], [("tautology", "low")])
 
 
 if __name__ == "__main__":

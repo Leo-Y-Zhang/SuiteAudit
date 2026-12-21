@@ -119,3 +119,18 @@ jobs:
           path: tests
           # Exercises the input's shell wiring; nothing under tests/ matches.
           exclude: "fixtures/* example_scripts/*"
+      - name: Leave everything out, which must be NO DATA
+        # `*` matches every test file. Expanded by the shell it would become the
+        # names at the root of this checkout, which match none of them, and the
+        # audit would pass.
+        id: everything
+        continue-on-error: true
+        uses: ./
+        with:
+          source: local
+          path: tests
+          exclude: "*"
+      - name: The glob must have reached suiteaudit, not the shell
+        env:
+          OUTCOME: ${{ steps.everything.outcome }}
+        run: test "$OUTCOME" = failure

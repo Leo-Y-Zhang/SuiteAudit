@@ -19,7 +19,9 @@
       hearing. Needs a source checkout.
 
 Exit codes: 0 for PASS (and for WARN unless --fail-on any), 1 for FAIL and
-for NO DATA, 2 for a usage error. A finding can be set aside with a comment
+for NO DATA, 2 for a usage error, which includes a PATH that does not exist. A
+file that does not parse is not checked, and makes the verdict WARN rather than
+PASS. A finding can be set aside with a comment
 `# suiteaudit: ignore[rule]` on the flagged line or on the test's def line;
 set-aside findings are counted and reported, never silently dropped.
 
@@ -42,7 +44,8 @@ RULE_HELP = {
     "empty-test": (
         "The test body is empty, or contains only a docstring. Reported at "
         "low severity instead of high when a decorator the tool does not know "
-        "wraps it, since that decorator may run the real test.",
+        "wraps it, since that decorator may run the real test, and not at all "
+        "under `@pytest.mark.skip` or `@unittest.skip(...)`.",
         "It always passes, in every version of the code, forever. It is a "
         "placeholder that reads as coverage.",
         "A test that exists only so that a fixture, a setUpClass or a "
@@ -65,8 +68,9 @@ RULE_HELP = {
     ),
     "mock-only": (
         "Every assertion in the test inspects a mock the test itself built, "
-        "and nothing except mocks, mock factories, assertion helpers and plain "
-        "builtins is called.",
+        "nothing except mocks, mock factories, assertion helpers and plain "
+        "builtins is called, and no object from outside the test is used except "
+        "to hand it to a mock.",
         "No production code runs, so no change to the system can break it. "
         "This is the characteristic shape of a machine-written test: a double "
         "is constructed, the double is asserted on, the suite goes green.",
@@ -88,6 +92,11 @@ RULE_HELP = {
 
 def cmd_check(args) -> int:
     from .audit import audit_paths, to_json
+    missing = [p for p in args.paths if not os.path.exists(p)]
+    if missing:
+        # A typo in one of several paths must not pass on the ones left.
+        print(f"no such file or directory: {', '.join(missing)}", file=sys.stderr)
+        return 2
     result = audit_paths(args.paths, exclude=args.exclude)
 
     if args.json:
@@ -99,7 +108,7 @@ def cmd_check(args) -> int:
     if args.fail_on == "never":
         return 0
     if args.fail_on == "any":
-        return 1 if result.findings or verdict == "NO DATA" else 0
+        return 0 if verdict == "PASS" else 1
     return 1 if verdict in {"FAIL", "NO DATA"} else 0
 
 
@@ -212,8 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="files or directories to audit (default: .)")
     c.add_argument("--fail-on", choices=("high", "any", "never"), default="high",
                    help="exit non-zero on: high-severity findings (default), "
-                        "any finding, or never; NO DATA always exits non-zero "
-                        "unless --fail-on never")
+                        "anything short of PASS, or never; NO DATA always exits "
+                        "non-zero unless --fail-on never")
     c.add_argument("--json", action="store_true")
     c.add_argument("--limit", type=int, default=40)
     c.add_argument("--exclude", action="append", default=[], metavar="GLOB",

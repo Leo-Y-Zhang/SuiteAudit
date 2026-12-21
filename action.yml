@@ -57,7 +57,10 @@ runs:
         SA_FAIL_ON: ${{ inputs.fail-on }}
         SA_EXCLUDE: ${{ inputs.exclude }}
       run: |
-        # Unquoted on purpose: the inputs are space-separated lists.
+        # Unquoted on purpose: the inputs are space-separated lists. The globs in
+        # exclude are for suiteaudit, not for the shell, so expansion is off here.
         args=()
+        set -f
         for glob in $SA_EXCLUDE; do args+=(--exclude "$glob"); done
+        set +f
         suiteaudit check $SA_PATH --fail-on "$SA_FAIL_ON" "${args[@]}"

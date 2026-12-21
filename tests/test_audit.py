@@ -85,7 +85,7 @@ class TestRobustness(unittest.TestCase):
         self.assertEqual(len(result.unparsed), 1)
         self.assertIn("cannot decode", result.unparsed[0][1])
         self.assertEqual(result.n_files, 1)
-        self.assertEqual(result.verdict()[0], "PASS")
+        self.assertEqual(result.verdict()[0], "WARN")
 
     def test_a_utf8_byte_order_mark_is_read_like_python_reads_it(self):
         """Editors on Windows save a BOM; Python runs such a file, so it must
@@ -285,7 +285,7 @@ class TestOneBadFileDoesNotTruncateTheWholeWalk(unittest.TestCase):
         self.assertEqual(len(result.unparsed), 1)
         self.assertEqual(result.n_files, 1)
         self.assertEqual(result.n_tests, 1)
-        self.assertEqual(result.verdict()[0], "PASS")
+        self.assertEqual(result.verdict()[0], "WARN")
 
     def test_a_null_byte_file_does_not_stop_later_files_from_being_audited(self):
         with tempfile.TemporaryDirectory() as d:
@@ -294,7 +294,7 @@ class TestOneBadFileDoesNotTruncateTheWholeWalk(unittest.TestCase):
             result = audit(d)
         self.assertEqual(len(result.unparsed), 1)
         self.assertEqual(result.n_files, 1)
-        self.assertEqual(result.verdict()[0], "PASS")
+        self.assertEqual(result.verdict()[0], "WARN")
 
     def test_an_unreadable_file_does_not_stop_later_files_from_being_audited(self):
         # Simulates the OSError branch (a permission error, in practice)
@@ -313,7 +313,7 @@ class TestOneBadFileDoesNotTruncateTheWholeWalk(unittest.TestCase):
                 result = audit(d)
         self.assertEqual(len(result.unparsed), 1)
         self.assertEqual(result.n_files, 1)
-        self.assertEqual(result.verdict()[0], "PASS")
+        self.assertEqual(result.verdict()[0], "WARN")
 
     def test_a_non_test_file_does_not_stop_later_files_from_being_found(self):
         # iter_test_files:125 -- the filename filter's own `continue`.
@@ -436,7 +436,7 @@ class TestWhatTheReportShows(unittest.TestCase):
         self.assertEqual(len(result.unparsed), 1)
         self.assertEqual(result.unparsed[0][0], gone)
         self.assertIn("test_gone.py", result.unparsed[0][1])
-        self.assertEqual(result.verdict()[0], "PASS")
+        self.assertEqual(result.verdict()[0], "WARN")
 
 
 class TestSkipAndExcludeArguments(unittest.TestCase):
@@ -458,6 +458,49 @@ class TestSkipAndExcludeArguments(unittest.TestCase):
     def test_a_pattern_can_name_a_nested_directory(self):
         self.assertTrue(excluded("pkg/fixtures/sub/test_x.py", ["pkg/fixtures"]))
         self.assertFalse(excluded("pkg/other/test_x.py", ["pkg/fixtures"]))
+
+
+class TestAVerdictCountsWhatItSays(unittest.TestCase):
+    """The verdict line is what a reader quotes, so its numbers and its claim
+    have to be true. Each of these printed something false in 0.1.0."""
+
+    def test_one_test_with_two_dead_assertions_is_one_test(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_two.py", "def test_x():\n    assert True\n    assert 1 == 1\n")
+            result = audit(d)
+        self.assertEqual(len(result.findings), 2)
+        self.assertTrue(result.verdict()[1].startswith("1 test(s) cannot fail"),
+                        result.verdict()[1])
+
+    def test_the_same_file_name_under_two_paths_is_two_tests(self):
+        """Every package can have its own `test_api.py`; the report has to say
+        which one it means."""
+        smoke = "def test_x():\n    compute()\n"
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            write(a, "test_api.py", smoke)
+            write(b, "test_api.py", smoke)
+            result = audit_paths([a, b])
+        self.assertEqual((result.n_tests, result.n_failing_tests), (2, 2))
+        self.assertEqual([f.file for f in result.findings],
+                         [os.path.join(a, "test_api.py"), os.path.join(b, "test_api.py")])
+
+    def test_a_suite_with_an_unparsed_file_is_not_a_pass(self):
+        """PASS means every test file was checked. One that did not parse was
+        not, whatever the others look like."""
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_broken.py", "def test_x(:\n")
+            write(d, "test_ok.py", HONEST)
+            verdict, reason = audit(d).verdict()
+        self.assertEqual(verdict, "WARN")
+        self.assertIn("1 file(s) could not be parsed", reason)
+
+    def test_pass_does_not_claim_an_assertion_that_is_not_there(self):
+        """A placeholder that only skips carries no finding and no assertion."""
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_later.py", "def test_x():\n    pytest.skip('later')\n")
+            verdict, reason = audit(d).verdict()
+        self.assertEqual(verdict, "PASS")
+        self.assertNotIn("carry an assertion", reason)
 
 
 if __name__ == "__main__":

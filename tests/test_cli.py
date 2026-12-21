@@ -65,6 +65,24 @@ class TestExitCodes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(run(["check", d, "--fail-on", "never"])[0], 0)
 
+    def test_a_path_that_does_not_exist_is_a_usage_error(self):
+        """A typo in one of several paths used to be dropped in silence, and
+        the run passed on the paths that were left."""
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_ok.py", HONEST)
+            typo = os.path.join(d, "tset")
+            code, out, err = run(["check", d, typo])
+        self.assertEqual(code, 2)
+        self.assertNotIn("PASS", out)
+        self.assertIn(typo, err)
+
+    def test_an_unparsed_file_exits_1_with_fail_on_any(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_ok.py", HONEST)
+            write(d, "test_broken.py", "def test_x(:\n")
+            self.assertEqual(run(["check", d])[0], 0)
+            self.assertEqual(run(["check", d, "--fail-on", "any"])[0], 1)
+
     def test_no_command_prints_help_and_exits_2(self):
         code, out, _ = run([])
         self.assertEqual(code, 2)

@@ -64,11 +64,11 @@ No dependencies — it has to install in someone else's CI on the first try.
 
 | exit | when |
 |---|---|
-| 0 | `PASS`, or `WARN` (medium and low findings only) unless `--fail-on any` |
+| 0 | `PASS`, or `WARN` (medium and low findings only, or a test file that does not parse) unless `--fail-on any` |
 | 1 | `FAIL` (a high-severity finding), or `NO DATA` (nothing was checked) |
-| 2 | usage error |
+| 2 | usage error, including a path that does not exist |
 
-`--fail-on never` always exits 0 and just reports. `NO DATA` fails by default
+`--fail-on never` exits 0 whatever the verdict and just reports. `NO DATA` fails by default
 on purpose: a gate that passes because it found nothing to check is the
 failure mode this tool exists to name.
 
@@ -97,7 +97,9 @@ repos:
       - id: suiteaudit
 ```
 
-Only the changed test files are passed to the hook.
+Only the changed test files are passed to the hook. A changed file that is named
+like a test module but holds no tests (a `test_utils.py` of helpers) is
+`NO DATA` and stops the commit; leave it out with pre-commit's own `exclude:`.
 
 ### GitHub Actions
 
@@ -122,6 +124,10 @@ afterwards, on whatever still looks suspicious.
 A run that parsed nothing reports `NO DATA`, never `PASS`. An empty result and a
 clean result look identical otherwise, and that is exactly how a broken checker
 goes unnoticed for months.
+
+Pointed at a directory, it opens the files pytest collects by default:
+`test_*.py` and `*_test.py`. A Django-style `tests.py` is not opened unless it
+is named on the command line (`suiteaudit check app/tests.py`).
 
 ## The first real run found a bug in this tool
 
@@ -213,8 +219,8 @@ The eight suites after the fix, as printed by `python tools/case_study.py`
 | pallets/flask | `d318b68` | 372 | 10 | 0 | 0 | WARN |
 | encode/httpx | `b5addb6` | 539 | 2 | 0 | 0 | WARN |
 | Textualize/rich | `9d8f9a3` | 694 | 10 | 0 | 0 | WARN |
-| pydantic/pydantic | `2261ae1` | 2799 | 105 | 0 | 0 | WARN |
-| pytest-dev/pytest (excluding example_scripts/*) | `431f3e1` | 2741 | 500 | 0 | 0 | WARN |
+| pydantic/pydantic | `2261ae1` | 2799 | 104 | 0 | 0 | WARN |
+| pytest-dev/pytest (excluding example_scripts/*) | `431f3e1` | 2741 | 499 | 0 | 0 | WARN |
 | django/django | `177fb98` | 9745 | 423 | 2 | 1 | FAIL |
 | psf/black | `20622e1` | 259 | 25 | 0 | 0 | WARN |
 | urllib3/urllib3 | `278d98d` | 883 | 55 | 0 | 0 | WARN |
@@ -224,10 +230,13 @@ deliberately empty Django tests; the low finding is the decorated one. Across
 all eleven suites, 19,584 tests, every high finding that remains can be
 confirmed by reading the flagged line.
 
-The pytest row is one test and one finding lower than at 0.1.0 (2742, 501):
-`TestClassicOutputStyle.test_files` in `testing/test_terminal.py` is a
-`@pytest.fixture`, which pytest does not collect, and it was counted as a test
-and reported as `no-assertion`. The other ten rows are unchanged.
+The Django row covers the 628 files the tool opens. The suite has 218 more,
+nearly all named `tests.py` and holding 8,143 tests, which it does not open on
+its own (see "What it does not claim").
+
+The pydantic and pytest rows are one finding lower than 0.1.0 prints (105 and
+500): in each, a test that says `raise AssertionError(...)` was reported as
+asserting nothing. The other nine rows are unchanged.
 
 ## Layout
 
