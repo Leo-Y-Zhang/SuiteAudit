@@ -6,6 +6,49 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 ## [Unreleased]
 
+Found by auditing 0.1.0 against its own README. The first four are honest tests
+that were reported, most of them at high severity.
+
+### Fixed
+
+- `mock-only` looked only for calls when it decided that no production code ran.
+  A property set on a fixture (`widget.value = 3`), `store["k"] = 1`,
+  `len(store)`, `for _ in stream`, `await task`, `with pool:`, an operator, a
+  module imported in the body, and `Mock(wraps=parse)` all run it without one,
+  and a test built on any of them was reported as exercising nothing. The rule
+  now says nothing when an object from outside the test is used in any way but
+  being handed to a mock.
+- `mock-only` took any bare `patch(...)`, `fake(...)` or `stub(...)` for the mock
+  library's, also when the file imports `patch` from httpx or defines `fake`
+  itself. The file's own imports and definitions now decide.
+- `empty-test` reported a placeholder under `@pytest.mark.skip` or
+  `@unittest.skip(...)` as one that "always passes". It reports as skipped, and
+  marking it so is what `explain empty-test` recommends. The conditional forms
+  (`skipif`, `skipIf`, `skipUnless`) are still reported.
+- `raise AssertionError(...)` counts as an assertion. Without it a real test was
+  reported as `no-assertion`, and one with a dead `assert True` in its other
+  branch as a high `tautology`.
+- `suiteaudit check tests tset` dropped the path that does not exist and passed on
+  the other one. It is now a usage error (exit 2).
+- A run in which a test file did not parse could end in `PASS`. It is `WARN` now,
+  with the number of files that were not checked, so `--fail-on any` stops it.
+- With several directories, two files of the same name were reported as one place
+  and counted as one test. The location now starts with the path it was found
+  under.
+- The `FAIL` line counted findings and called them tests; the `PASS` line said that
+  every test carries an assertion that depends on the system under test, which the
+  tool does not establish. Both now say what was measured.
+- The action let the shell expand the `exclude` globs, so `exclude: "test_gen_*.py"`
+  turned into the names of matching files at the repository root and stopped
+  excluding the others.
+
+### Documentation
+
+- The README states which files are opened (`test_*.py`, `*_test.py`) and that a
+  Django-style `tests.py` is not, and that the Django measurement leaves 218 such
+  files out. The hook's comment said it could not report `NO DATA`; it can, on a
+  changed file that is named like a test module and holds no tests.
+
 ## [0.1.0] - 2026-12-17
 
 The first release. Before tagging it, the release candidate was run against the
@@ -132,7 +175,7 @@ definition: 18 are pytest's own example fixtures (left out with the new
 - Two Django tests whose bodies are empty on purpose, so that a mixin's
   `setUpClass` runs, stay flagged as `empty-test`. Their comments say what
   they are for; `# suiteaudit: ignore[empty-test]` says it to the tool.
-- pytest's `no-assertion` count is high (501) because its tests check results
+- pytest's `no-assertion` count is high (500) because its tests check results
   with `result.stdout.fnmatch_lines(...)`, a helper that raises but is not
   named like an assertion. That is a medium finding by design and does not
   fail the gate; recognising project-specific assertion helpers is a

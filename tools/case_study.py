@@ -29,7 +29,8 @@ FIRST = [
 ]
 # pytest keeps deliberately empty example tests under testing/example_scripts/
 # as fixtures for its own collection tests; they are left out, which is what
-# --exclude is for. Everything else is audited whole.
+# --exclude is for. The tool opens test_*.py and *_test.py; Django's tests also
+# live in 218 other files, nearly all named tests.py, which are not counted here.
 SECOND = [
     ("pallets/flask", "d318b68", "tests", ()),
     ("encode/httpx", "b5addb6", "tests", ()),

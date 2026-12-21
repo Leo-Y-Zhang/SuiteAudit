@@ -43,6 +43,6 @@ git commit -s -m "your message"
 ```
 
 A contributor licence agreement needs a named legal entity to assign rights to.
-This project is maintained under a pseudonymous account, so the DCO does the
-necessary job instead: you assert you have the right to contribute what you are
-contributing, under the project's licence.
+This project has none, so the DCO does the necessary job instead: you assert you
+have the right to contribute what you are contributing, under the project's
+licence.

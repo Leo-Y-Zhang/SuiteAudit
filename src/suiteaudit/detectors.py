@@ -19,11 +19,12 @@ a construct is ambiguous the rule is to say nothing.
 from __future__ import annotations
 
 import ast
+import builtins
 import io
 import operator
 import re
 import tokenize
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 # Names that construct a test double. Matching on the constructor rather than
 # on a naming convention: `client = MagicMock()` is a mock whatever it is
@@ -89,6 +90,11 @@ BUILTIN_CALLS = frozenset({
     "abs", "any", "all", "iter", "next", "repr", "type", "id", "format",
     "round", "map", "filter", "bytes", "bytearray", "divmod", "hash",
 })
+BUILTIN_NAMES = frozenset(dir(builtins))
+
+# Arguments that make a mock CALL what it is given, instead of recording it:
+# `Mock(wraps=parse)` runs `parse` every time the mock is called.
+RUN_BY_A_MOCK = frozenset({"wraps", "side_effect"})
 
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
@@ -133,10 +139,13 @@ class MockContext:
 
     `roots` are names whose attributes are mock factories (`mock.patch`,
     `mocker.patch`); `factories` are bare names bound to a factory by an
-    import (`from unittest.mock import patch as p`).
+    import (`from unittest.mock import patch as p`). `elsewhere` are names the
+    file defines itself or imports from any other module, which are not mock
+    factories however much they look like one (`from httpx import patch`).
     """
     roots: frozenset[str] = DEFAULT_MOCK_ROOTS
     factories: frozenset[str] = frozenset()
+    elsewhere: frozenset[str] = frozenset()
 
 
 DEFAULT_MOCK_CONTEXT = MockContext()
@@ -246,6 +255,7 @@ def mock_context(tree: ast.AST) -> MockContext:
     """Read the file's imports to learn what it calls the mock library."""
     roots = set(DEFAULT_MOCK_ROOTS)
     factories: set[str] = set()
+    elsewhere: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -260,7 +270,11 @@ def mock_context(tree: ast.AST) -> MockContext:
                 # `from unittest import mock as m`
                 roots.update(alias.asname or alias.name
                              for alias in node.names if alias.name == "mock")
-    return MockContext(frozenset(roots), frozenset(factories))
+            else:
+                elsewhere.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            elsewhere.add(node.name)
+    return MockContext(frozenset(roots), frozenset(factories), frozenset(elsewhere))
 
 
 def collect_tests(tree: ast.AST, path: str) -> list[TestFunction]:
@@ -321,7 +335,8 @@ def _is_mock_factory_call(func: ast.AST, ctx: MockContext) -> bool:
     """Does this call construct a test double?
 
     `MagicMock()`, `patch(...)`, `patch.object(...)` and any name imported from
-    the mock library count on their own. A factory name reached through an
+    the mock library count on their own, unless the file took that name from
+    somewhere else (`from httpx import patch`). A factory name reached through an
     attribute counts only when the object it hangs off is the mock library
     (`mock.patch`, `unittest.mock.MagicMock`, `mocker.patch`); `httpx.patch(url)`
     is an HTTP request and is not a mock.
@@ -333,7 +348,7 @@ def _is_mock_factory_call(func: ast.AST, ctx: MockContext) -> bool:
     if last not in MOCK_FACTORIES and last not in ctx.factories:
         return False
     if len(names) == 1:
-        return True
+        return last in ctx.factories or last not in ctx.elsewhere
     return names[0] in ctx.roots
 
 
@@ -356,12 +371,15 @@ def _is_assertion_name(name: str | None) -> bool:
 
 
 def _assertion_nodes(fn) -> list[ast.AST]:
-    """Every real assertion in a test: bare `assert`, any assert-named helper
-    from any library, and pytest.raises/warns."""
+    """Every real assertion in a test: bare `assert`, `raise AssertionError`,
+    any assert-named helper from any library, and pytest.raises/warns."""
     found: list[ast.AST] = []
     for n in ast.walk(fn):
         if isinstance(n, ast.Assert):
             found.append(n)
+        elif isinstance(n, ast.Raise) and n.exc is not None:
+            if _dotted(n.exc) == ["AssertionError"]:
+                found.append(n)
         elif isinstance(n, ast.Call):
             name = _attr_name(n.func)
             if _is_assertion_name(name):
@@ -592,6 +610,68 @@ def _calls_outside_mocks(fn, mocks: set[str], assertions: list[ast.AST],
     return False
 
 
+def _uses_outside_objects(fn, mocks: set[str], assertions: list[ast.AST],
+                          ctx: MockContext) -> bool:
+    """Does the test body do anything with an object it did not make, other
+    than hand it to a mock?
+
+    Production code does not need a call to run. `widget.value = 3` runs a
+    property setter; `store["k"] = 1`, `len(store)`, `for _ in stream`,
+    `with pool:`, `await task` and `signal << 3` run dunder methods; `import
+    plugin` runs a module. Any of them may be what drove the mock, so a name
+    from outside the test (a fixture, a module global, an attribute of `self`)
+    is taken as production code.
+
+    Handing such a name to a mock is not: `m(user)`, `m.return_value = user`
+    and `m.assert_called_with(user)` only record it. `Mock(wraps=parse)` and
+    `side_effect=parse` do run it.
+    """
+    nodes = [n for stmt in fn.body for n in ast.walk(stmt)]
+    assertion_ids = {id(a) for a in assertions}
+    rebound = {id(n.target) for n in nodes if isinstance(n, ast.AugAssign)}
+    known = (mocks | {"self", "cls"} | ctx.roots | ctx.factories
+             | ((BUILTIN_NAMES | MOCK_FACTORIES) - ctx.elsewhere))
+    recorded: set[int] = set()
+    for n in nodes:
+        only_recorded: list[ast.AST] = []
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            modules = ([a.name for a in n.names] if isinstance(n, ast.Import)
+                       else [n.module])
+            if any(m != "unittest" and m not in MOCK_MODULES for m in modules):
+                return True
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            if id(n) not in rebound:
+                known.add(n.id)
+        elif isinstance(n, ast.arg):
+            known.add(n.arg)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            known.add(n.name)
+        elif id(n) in assertion_ids:
+            only_recorded = [n]  # judged by the rule itself
+        elif isinstance(n, ast.AnnAssign):
+            only_recorded = [n.annotation]
+        elif isinstance(n, ast.Assign):
+            if all(isinstance(t, (ast.Attribute, ast.Subscript))
+                   and _root_name(t) in mocks
+                   and _attr_name(t) not in RUN_BY_A_MOCK for t in n.targets):
+                only_recorded = [n.value]
+        elif isinstance(n, ast.Call) and (_root_name(n.func) in mocks
+                                          or _is_mock_factory_call(n.func, ctx)):
+            only_recorded = n.args + [k.value for k in n.keywords
+                                      if k.arg not in RUN_BY_A_MOCK]
+        for part in only_recorded:
+            recorded.update(id(x) for x in ast.walk(part))
+    for n in nodes:
+        if id(n) in recorded:
+            continue
+        if isinstance(n, ast.Name) and n.id not in known:
+            return True
+        if (isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Store)
+                and isinstance(n.value, ast.Name) and n.value.id in {"self", "cls"}):
+            return True
+    return False
+
+
 def _suppressions(source: str) -> dict[int, frozenset[str] | None]:
     """Line number -> rules suppressed there (None means every rule)."""
     out: dict[int, frozenset[str] | None] = {}
@@ -623,6 +703,12 @@ def _is_suppressed(finding: Finding, test: TestFunction,
             if rules is None or finding.rule in rules:
                 return True
     return False
+
+
+def _always_skipped(fn) -> bool:
+    """`@pytest.mark.skip` or `@unittest.skip("why")`: the runner reports the
+    test as skipped, never as passed. The conditional forms do not count."""
+    return any(_dotted(d)[-1:] == ["skip"] for d in fn.decorator_list)
 
 
 def _is_inert_decorator(node: ast.AST) -> bool:
@@ -676,6 +762,9 @@ def detect_no_assertion(test: TestFunction) -> list[Finding]:
 def detect_empty_test(test: TestFunction) -> list[Finding]:
     """A test whose body does nothing at all. It cannot fail, ever.
 
+    A placeholder marked skipped is not reported: it shows up as skipped, never
+    as passed, which is what `explain empty-test` tells the reader to do.
+
     Unless a decorator the tool does not know is wrapped around it: a project
     can write `@checks_that(...)` and put the whole test in the decorator, and
     Django does. An empty body under such a decorator is reported at low
@@ -686,7 +775,7 @@ def detect_empty_test(test: TestFunction) -> list[Finding]:
                   if not isinstance(s, ast.Pass)
                   and not (isinstance(s, ast.Expr)
                            and isinstance(s.value, ast.Constant))]
-    if meaningful:
+    if meaningful or _always_skipped(fn):
         return []
     unknown = [d for d in fn.decorator_list if not _is_inert_decorator(d)]
     if unknown:
@@ -802,17 +891,23 @@ def detect_mock_only(test: TestFunction) -> list[Finding]:
     system under test and then asserts the collaborator was called. That
     second shape is a contract test, and the first release candidate flagged
     one in a popular suite because it only looked at the assertions. If any
-    other callable runs, production code may have run, and the rule says
-    nothing.
+    other callable runs, or an object from outside the test is used in any way
+    but being handed to a mock, production code may have run, and the rule
+    says nothing.
     """
     fn = test.node
     assertions = _assertion_nodes(fn)
     if not assertions:
         return []
-    mocks = _mock_variables(fn, test.mocks)
+    # A parameter is a fixture, whatever it is called.
+    params = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
+    ctx = replace(test.mocks, elsewhere=test.mocks.elsewhere | params)
+    mocks = _mock_variables(fn, ctx)
     if not mocks:
         return []
-    if _calls_outside_mocks(fn, mocks, assertions, test.mocks):
+    if _calls_outside_mocks(fn, mocks, assertions, ctx):
+        return []
+    if _uses_outside_objects(fn, mocks, assertions, ctx):
         return []
 
     def touches_only_mocks(node: ast.AST) -> bool:

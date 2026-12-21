@@ -7,7 +7,8 @@
 #         - id: suiteaudit
 #
 # Only the changed test files are passed in, so the hook is cheap on a large
-# repository and cannot report NO DATA (a file it was handed always exists).
+# repository. A changed file that is named like a test module but holds no tests
+# is NO DATA, which fails; leave such a file out with pre-commit's `exclude:`.
 - id: suiteaudit
   name: "SuiteAudit: tests that cannot fail"
   description: "Report tests that could not have failed whatever the code did."
