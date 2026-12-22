@@ -4,7 +4,7 @@ All notable changes to SuiteAudit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-22
 
 Found by auditing 0.1.0 against its own README. The first four are honest tests
 that were reported, most of them at high severity.
@@ -181,4 +181,5 @@ definition: 18 are pytest's own example fixtures (left out with the new
   fail the gate; recognising project-specific assertion helpers is a
   configuration feature for a later release.
 
+[0.1.1]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.0

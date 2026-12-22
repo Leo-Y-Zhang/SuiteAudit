@@ -92,7 +92,7 @@ into `PASS`.
 ```yaml
 repos:
   - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-    rev: v0.1.0
+    rev: v0.1.1
     hooks:
       - id: suiteaudit
 ```
@@ -104,7 +104,7 @@ like a test module but holds no tests (a `test_utils.py` of helpers) is
 ### GitHub Actions
 
 ```yaml
-- uses: Leo-Y-Zhang/SuiteAudit@v0.1.0
+- uses: Leo-Y-Zhang/SuiteAudit@v0.1.1
   with:
     path: tests          # default: .
     fail-on: high        # high (default), any, never
