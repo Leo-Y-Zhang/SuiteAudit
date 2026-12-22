@@ -27,13 +27,14 @@ publishes on a version tag; nothing is published without one.
 
 ## Each release
 
-1. Update `version` in `pyproject.toml` and add the section to
-   `CHANGELOG.md`. Commit on `main`; CI must be green.
+1. Update `version` in `pyproject.toml`, the `version` default in `action.yml`
+   and the two pins in `README.md`, and add the section to `CHANGELOG.md`
+   (`tests/test_pins.py` compares them). Commit on `main`; CI must be green.
 2. Tag and push the tag:
 
    ```
-   git tag v0.1.0
-   git push origin v0.1.0
+   git tag v0.1.1
+   git push origin v0.1.1
    ```
 
    The Release workflow then: checks the tag matches the version, runs the
@@ -41,7 +42,7 @@ publishes on a version tag; nothing is published without one.
    wheel into a fresh environment and runs it, publishes to PyPI through the
    `pypi` environment, and creates the GitHub release with the artifacts
    attached.
-3. Confirm: `pip install suiteaudit==0.1.0` in a fresh environment, then
+3. Confirm: `pip install suiteaudit==0.1.1` in a fresh environment, then
    `suiteaudit --version`.
 
 The workflow's actions are pinned to commit SHAs, with the tag each was
@@ -54,7 +55,7 @@ annotated).
 
 ## GitHub Marketplace (the action)
 
-After the release exists, open it on GitHub, choose Edit, tick "Publish this
+The listing follows a release only when it is told to: after each release, open it on GitHub, choose Edit, tick "Publish this
 Action to the GitHub Marketplace", accept the terms, pick a category
 (Continuous integration or Code quality) and publish. This needs two-factor
 authentication on the GitHub account. The action's `version` input default in
@@ -68,7 +69,7 @@ usable:
 ```yaml
 repos:
   - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-    rev: v0.1.0
+    rev: v0.1.1
     hooks:
       - id: suiteaudit
 ```

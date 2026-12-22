@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,21 @@ def write(root: str, name: str, text: str) -> str:
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
     return path
+
+
+class TestReadmeExample(unittest.TestCase):
+    def test_the_tool_prints_what_the_readme_shows(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as fh:
+            source, shown = re.search(
+                r"```python\n(.*?)```\n\n```\n\$ suiteaudit check \.\n(.*?)```",
+                fh.read(), re.S).groups()
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_checkout.py", source)
+            code, out, _ = run(["check", d])
+        self.assertEqual(code, 1)
+        printed = [line.rstrip() for line in out[out.index("  severity"):].splitlines()]
+        self.assertEqual(printed, shown.splitlines())
 
 
 class TestExitCodes(unittest.TestCase):
