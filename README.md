@@ -7,6 +7,28 @@ were capable of going red. SuiteAudit reads a suite and reports the tests that
 could not have failed whatever the code did — and it does it from the syntax
 tree, in milliseconds, without running anything.
 
+This test is green whatever `checkout` returns:
+
+```python
+from shop import checkout
+
+
+def test_total():
+    total = checkout(["tea", "milk"])
+    assert total is total
+```
+
+```
+$ suiteaudit check .
+  severity  rule          location                           why
+  --------- ------------- ---------------------------------- ------------------------------
+  high      tautology     test_checkout.py:6                 a name is compared to itself with `is`; identity is reflexive by definition
+                                                             total is total
+
+  1 of 1 tests carry a finding (0.0% clean)
+  VERDICT: FAIL - 1 test(s) cannot fail for any reason to do with the code under test
+```
+
 ## Why now
 
 84% of developers use or plan to use AI coding tools, and 51% of professional
