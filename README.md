@@ -86,7 +86,7 @@ No dependencies — it has to install in someone else's CI on the first try.
 
 | exit | when |
 |---|---|
-| 0 | `PASS`, or `WARN` (medium and low findings only, or a test file that does not parse) unless `--fail-on any` |
+| 0 | `PASS`, or `WARN` (medium and low findings only, or a test file that does not parse or is nested too deeply to be read) unless `--fail-on any` |
 | 1 | `FAIL` (a high-severity finding), or `NO DATA` (nothing was checked) |
 | 2 | usage error, including a path that does not exist |
 

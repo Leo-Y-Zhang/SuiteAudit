@@ -951,25 +951,34 @@ DETECTORS = (detect_empty_test, detect_tautology, detect_mock_only,
 @dataclass
 class FileReport:
     """What one test file yielded: the findings that stand, the findings a
-    `# suiteaudit: ignore` comment set aside, and how many tests were seen."""
+    `# suiteaudit: ignore` comment set aside, how many tests were checked, and
+    the names of those that are nested too deeply to be read."""
     findings: list[Finding] = field(default_factory=list)
     suppressed: list[Finding] = field(default_factory=list)
     n_tests: int = 0
+    too_deep: list[str] = field(default_factory=list)
 
 
 def analyse_file(source: str, path: str) -> FileReport:
-    """Analyse one test file. Raises SyntaxError if it does not parse."""
+    """Analyse one test file. Raises SyntaxError if it does not parse, and
+    RecursionError or MemoryError if Python's parser gives up on its nesting."""
     tree = ast.parse(source, filename=path)
     tests = collect_tests(tree, path)
     sup = _suppressions(source) if "suiteaudit" in source else {}
-    report = FileReport(n_tests=len(tests))
+    report = FileReport()
     for test in tests:
-        found = detect_empty_test(test)
-        if not found:
-            # An empty test is already the strongest verdict; the weaker rules
-            # would only restate it.
-            for detector in DETECTORS[1:]:
-                found.extend(detector(test))
+        try:
+            found = detect_empty_test(test)
+            if not found:
+                # An empty test is already the strongest verdict; the weaker
+                # rules would only restate it.
+                for detector in DETECTORS[1:]:
+                    found.extend(detector(test))
+        except RecursionError:
+            # Only this test: a deep line must not hide the rest of the file.
+            report.too_deep.append(test.qualified)
+            continue
+        report.n_tests += 1
         for f in found:
             if sup and _is_suppressed(f, test, sup):
                 report.suppressed.append(f)

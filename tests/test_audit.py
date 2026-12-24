@@ -124,6 +124,44 @@ class TestRobustness(unittest.TestCase):
         self.assertIn("syntax error", result.unparsed[0][1])
         self.assertEqual(result.verdict()[0], "NO DATA")
 
+    def test_a_deeply_nested_line_is_recorded_not_fatal(self):
+        """Python runs `assert a + a + ...` with a thousand terms, and the tool
+        ended with a traceback on it, so no other file was checked either."""
+        n = 1000
+        lines = {
+            "sum": " + ".join(["a"] * n),
+            "long sum": " + ".join(["a"] * 20 * n),
+            "lists": "[" * n + "]" * n,
+            "calls": "f(" * n + ")" * n,
+            "comprehensions": "[" * n + "x" + " for x in y]" * n,
+            "parentheses": "(1 or " * n + "1" + ")" * n,
+            "nots": "not " * n + "a",
+            "attributes": "a" + ".b()" * 20 * n,
+            "lambdas": "lambda: " * 20 * n + "1",
+        }
+        for name, line in lines.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                write(d, "test_deep.py", f"def test_x():\n    assert {line}\n")
+                alone = audit(d)
+                write(d, "test_vacuous.py", VACUOUS)
+                beside = audit(d)
+                self.assertEqual(len(alone.unparsed), 1)
+                self.assertEqual(alone.verdict()[0], "NO DATA")
+                self.assertEqual(beside.verdict()[0], "FAIL")
+
+    def test_a_deep_line_hides_only_its_own_test(self):
+        """Otherwise one such line would be a way to hide the rest of the file."""
+        deep = "def test_deep():\n    assert " + " + ".join(["a"] * 1000) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_x.py", deep + HONEST)
+            honest = audit(d)
+            write(d, "test_x.py", deep + VACUOUS)
+            vacuous = audit(d)
+        self.assertEqual((honest.n_files, honest.n_tests), (1, 1))
+        self.assertIn("too deep to read: test_deep", honest.unparsed[0][1])
+        self.assertEqual(honest.verdict()[0], "WARN")
+        self.assertEqual(vacuous.verdict()[0], "FAIL")
+
     def test_unparsed_files_appear_in_the_json(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, "test_broken.py", "def test_x(:\n")

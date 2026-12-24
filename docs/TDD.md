@@ -88,7 +88,10 @@ the fix was written.
    suppressed, counts, unparsed, roots). `check` takes `nargs="*"` so
    pre-commit can pass filenames.
 7. **No traceback reaches a user.** `audit()` records `UnicodeDecodeError` and
-   `ValueError` (null bytes) under `unparsed` alongside `SyntaxError`.
+   `ValueError` (null bytes) under `unparsed` alongside `SyntaxError`, and so
+   the `RecursionError` or `MemoryError` that Python's parser raises on very
+   deep nesting. When only a detector runs out of depth, `analyse_file` leaves
+   out that one test and names it, so a deep line cannot hide its neighbours.
    `verify` checks for `tests/` first and exits 2 with one line.
 8. **Version has one source.** `pyproject.toml`; `__init__` reads it through
    `importlib.metadata`, falling back to `0.0.0+uninstalled` from a bare

@@ -4,6 +4,17 @@ All notable changes to SuiteAudit are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `assert a + a + ...` with a thousand terms, and other very deep nesting, ended
+  the run with a traceback and left every other file unchecked. Such a test is now
+  listed as too deep to read, the rest of its file is still checked, and the
+  verdict is `WARN` at best, or `NO DATA` when nothing else was there.
+- The GitHub Action takes `actions/setup-python` at a fixed commit instead of a tag
+  that can be moved.
+
 ## [0.1.1] - 2026-12-22
 
 Found by auditing 0.1.0 against its own README. The first four are honest tests
