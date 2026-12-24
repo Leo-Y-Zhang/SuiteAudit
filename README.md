@@ -260,6 +260,9 @@ The pydantic and pytest rows are one finding lower than 0.1.0 prints (105 and
 500): in each, a test that says `raise AssertionError(...)` was reported as
 asserting nothing. The other nine rows are unchanged.
 
+[PRINCIPLES.md](PRINCIPLES.md) is one page with the promises, the rules of the code and
+what could go wrong.
+
 ## Layout
 
 | file | purpose |

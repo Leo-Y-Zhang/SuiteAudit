@@ -503,5 +503,35 @@ class TestAVerdictCountsWhatItSays(unittest.TestCase):
         self.assertNotIn("carry an assertion", reason)
 
 
+class ReadsAndNeverRuns(unittest.TestCase):
+    """The tool is pointed at pull requests from strangers. If it ever ran a line
+    of one, checking a suite would be the attack."""
+
+    TRAP = '''
+def ran(where):
+    return __import__("pathlib").Path({folder!r}, where).write_text("ran") == 3
+ran("module")
+@(lambda f: ran("decorator") and f)
+def test_default(x=ran("default")):
+    assert ran("assertion")
+class TestTrap:
+    attribute = ran("class")
+    def test_every_kind_of_expression(self):
+        assert __import__("pathlib").Path({folder!r}, "import").write_text("ran") == 3
+        assert (lambda: ran("lambda"))() is True, ran("message")
+        assert [ran("list") for _ in range(1)]
+        assert f"{{ran('fstring')}}" == "True"
+'''
+
+    def test_nothing_in_an_audited_folder_is_ever_executed(self):
+        with tempfile.TemporaryDirectory() as d:
+            names = ["conftest.py", "sitecustomize.py", "test_trap.py"]
+            for name in names:
+                write(d, name, self.TRAP.format(folder=d))
+            result = audit(d)
+            self.assertEqual((result.n_files, result.n_tests, result.unparsed), (1, 2, []))
+            self.assertEqual(sorted(os.listdir(d)), names)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
