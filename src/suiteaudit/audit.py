@@ -58,6 +58,9 @@ class AuditResult:
         first and look only at what was parsed. PASS means every test file
         was checked, so one that did not parse makes it WARN at best."""
         if self.n_files == 0:
+            if self.unparsed:
+                return "NO DATA", (f"none of the {len(self.unparsed)} test file(s) "
+                                   f"found could be read")
             return "NO DATA", "no test files were found to analyse"
         if self.n_tests == 0:
             readable = " that could be read" if self.unparsed else ""
@@ -144,9 +147,15 @@ def read_source(path: str) -> str:
     """Decode a Python file the way the interpreter does: a UTF-8 byte order
     mark or a PEP 263 coding declaration (`# -*- coding: latin-1 -*-`) picks
     the encoding, and UTF-8 is the default. Raises SyntaxError for a bad
-    declaration and UnicodeDecodeError for bytes the encoding cannot read."""
+    declaration, LookupError for a codec that is no text encoding (rot13), and
+    UnicodeError for bytes the encoding cannot read."""
     with open(path, "rb") as fh:
         raw = fh.read()
+    # Python ends every line in \n, the last one too, before it looks for the
+    # declaration. Without this, one after a bare \r is seen by Python only.
+    raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if not raw.endswith(b"\n"):
+        raw += b"\n"
     encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
     # "utf-8-sig" when a BOM is present, so the BOM is stripped here; left in,
     # ast.parse rejects it as a stray character.
@@ -165,7 +174,7 @@ def audit(root: str, skip: set[str] | None = None,
         except OSError as exc:
             result.unparsed.append((path, str(exc)))
             continue
-        except (UnicodeDecodeError, SyntaxError) as exc:
+        except (LookupError, UnicodeError, SyntaxError) as exc:
             # A file Python itself could not decode is a file the tool did not
             # check, and the report says so. It is not a reason to abandon
             # every other file in the run.

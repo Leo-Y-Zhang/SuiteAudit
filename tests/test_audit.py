@@ -108,6 +108,51 @@ class TestRobustness(unittest.TestCase):
         self.assertEqual(result.unparsed, [])
         self.assertEqual(result.verdict()[0], "FAIL")
 
+    def test_a_file_python_cannot_decode_is_recorded_not_fatal(self):
+        """`# coding: rot13` ended the whole run with a traceback: it is a
+        codec Python knows, but not one that yields text. With bare carriage
+        returns the declaration was not seen at all, and the file passed."""
+        files = {
+            "not a text encoding": b"# coding: rot13\n" + HONEST.encode(),
+            "compressed": b"#!/x\n# coding: zlib\n" + HONEST.encode(),
+            "always an error": b"# coding: undefined\n" + HONEST.encode(),
+            "unknown": b"# coding: no-such-encoding\n" + HONEST.encode(),
+            "wrong for the bytes": b"# coding: ascii\n# caf\xe9\n" + HONEST.encode(),
+            "two bytes a letter": b"# coding: utf-16\n" + HONEST.encode(),
+            "carriage returns": b"\r# coding: no-such-encoding\r" + HONEST.encode(),
+            "no last line end": b"# coding: punycode\n# \n" + HONEST.encode() + b"-c6c",
+        }
+        for name, raw in files.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(SyntaxError):
+                    compile(raw, name, "exec")
+                write(d, "test_odd.py", raw)
+                self.assertEqual(audit(d).verdict(),
+                                 ("NO DATA", "none of the 1 test file(s) found could be read"))
+                write(d, "test_ok.py", HONEST)
+                result = audit(d)
+                self.assertEqual(len(result.unparsed), 1)
+                self.assertIn("test_odd.py", result.unparsed[0][0])
+                self.assertEqual((result.n_files, result.n_tests), (1, 1))
+                self.assertEqual(result.verdict()[0], "WARN")
+
+    def test_a_test_only_the_declared_encoding_shows_is_found(self):
+        """`+AAo-` is a line break in UTF-7, so Python runs a test here where
+        an editor shows a comment. Python ends lines at a bare carriage return
+        too; the tool did not, missed the declaration, and passed the file."""
+        for end in (b"\n", b"\r\n", b"\r"):
+            raw = end.join([b"", b"# coding: utf-7", b"# +AAo-def test_hidden(): assert True",
+                            b"def test_real(): assert compute()", b""])
+            with self.subTest(end), tempfile.TemporaryDirectory() as d:
+                names: dict = {}
+                exec(compile(raw, "hidden", "exec"), names)
+                self.assertIn("test_hidden", names)
+                write(d, "test_hidden.py", raw)
+                result = audit(d)
+                self.assertEqual([f.test for f in result.findings], ["test_hidden"])
+                self.assertEqual((result.n_tests, result.unparsed), (2, []))
+                self.assertEqual(result.verdict()[0], "FAIL")
+
     def test_null_bytes_are_recorded_not_fatal(self):
         with tempfile.TemporaryDirectory() as d:
             write(d, "test_nul.py", b"def test_x():\n    assert True\x00\n")
