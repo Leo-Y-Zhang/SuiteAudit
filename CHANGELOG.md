@@ -12,8 +12,9 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 - `assert a + a + ...` with a thousand terms, and other very deep nesting, ended
   the run with a traceback and left every other file unchecked. Such a test is now
-  listed as too deep to read, the rest of its file is still checked, and the
-  verdict is `WARN` at best, or `NO DATA` when nothing else was there.
+  listed as too deep to read and the rest of its file is still checked; a file too
+  deep for Python's own parser is listed as a whole. The verdict is `WARN` at best,
+  or `NO DATA` when nothing else was there.
 - A test file with `# coding: rot13`, `zlib` or `undefined` ended the run with a
   traceback. Python refuses such a file; it is now listed as one that was not
   read, and the other files are checked. When no file could be read, the verdict

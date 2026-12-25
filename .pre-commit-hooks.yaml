@@ -2,7 +2,7 @@
 #
 #   repos:
 #     - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-#       rev: v0.1.0
+#       rev: v0.1.2
 #       hooks:
 #         - id: suiteaudit
 #

@@ -1,4 +1,5 @@
-"""One release, one number: the package, the action's default and the README's pins.
+"""One release, one number: the package, the action's default, and the pins in the README,
+the release guide and the pre-commit hook. A link in the README works on PyPI as well.
 And every action of somebody else is taken at a fixed commit, not at a tag."""
 import re
 import tomllib
@@ -18,7 +19,14 @@ class Pins(unittest.TestCase):
         default = re.search(r'\n  version:\n.*?default: "([^"]+)"', read("action.yml"), re.S)
         self.assertEqual(default.group(1), version)
         self.assertEqual(re.findall(r"(?:rev: |SuiteAudit@)v([\d.]+)", read("README.md")), [version] * 2)
+        self.assertEqual(re.findall(r"rev: v([\d.]+)", read(".pre-commit-hooks.yaml")), [version])
+        self.assertEqual(set(re.findall(r"(?:rev: v|tag v|origin v|suiteaudit==)([\d.]+\d)", read("docs/RELEASING.md"))), {version})
         self.assertIn(f"\n## [{version}] - ", read("CHANGELOG.md"))
+
+    def test_the_readme_has_no_link_that_works_on_github_only(self):
+        targets = re.findall(r"\]\(([^)\s]+)\)", read("README.md"))
+        self.assertTrue(targets)
+        self.assertEqual([t for t in targets if not t.startswith(("https://", "#"))], [])
 
     def test_every_action_is_pinned_to_a_commit(self):
         files = [ROOT / "action.yml", *sorted((ROOT / ".github/workflows").glob("*.yml"))]
