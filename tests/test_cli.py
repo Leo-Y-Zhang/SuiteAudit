@@ -99,6 +99,18 @@ class TestExitCodes(unittest.TestCase):
             self.assertEqual(run(["check", d])[0], 0)
             self.assertEqual(run(["check", d, "--fail-on", "any"])[0], 1)
 
+    def test_a_line_too_deep_to_read_follows_the_same_exit_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_deep.py",
+                  "def test_x():\n    assert " + " + ".join(["a"] * 1000) + "\n")
+            code, out, _ = run(["check", d])
+            self.assertEqual(code, 1)
+            self.assertIn("too deep to read", out)
+            self.assertIn("VERDICT: NO DATA", out)
+            write(d, "test_ok.py", HONEST)
+            self.assertEqual(run(["check", d])[0], 0)
+            self.assertEqual(run(["check", d, "--fail-on", "any"])[0], 1)
+
     def test_no_command_prints_help_and_exits_2(self):
         code, out, _ = run([])
         self.assertEqual(code, 2)

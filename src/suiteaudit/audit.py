@@ -60,7 +60,8 @@ class AuditResult:
         if self.n_files == 0:
             return "NO DATA", "no test files were found to analyse"
         if self.n_tests == 0:
-            return "NO DATA", f"{self.n_files} file(s) parsed, but no tests in them"
+            readable = " that could be read" if self.unparsed else ""
+            return "NO DATA", f"{self.n_files} file(s) parsed, but no tests in them{readable}"
         if self.high:
             n = len({(f.file, f.test) for f in self.high})
             return "FAIL", (f"{n} test(s) cannot fail for any "
@@ -72,7 +73,7 @@ class AuditResult:
                            f"carry a dead assertion beside real ones")
         if self.unparsed:
             reasons.append(f"{len(self.unparsed)} file(s) could not be parsed "
-                           f"and were not checked")
+                           f"or read in full")
         if reasons:
             return "WARN", "; ".join(reasons)
         return "PASS", f"none of the {self.n_tests} test(s) carries a finding"
@@ -181,6 +182,13 @@ def audit(root: str, skip: set[str] | None = None,
             # ast.parse raises ValueError for source containing null bytes.
             result.unparsed.append((path, f"unparseable: {exc}"))
             continue
+        except (RecursionError, MemoryError) as exc:
+            # Python's own parser gives up on very deep nesting.
+            result.unparsed.append((path, f"too deep to read: {exc}"))
+            continue
+        if report.too_deep:
+            result.unparsed.append((path, f"too deep to read: {', '.join(report.too_deep)} "
+                                          f"({report.n_tests} other test(s) checked)"))
         result.findings.extend(report.findings)
         result.suppressed.extend(report.suppressed)
         result.n_tests += report.n_tests

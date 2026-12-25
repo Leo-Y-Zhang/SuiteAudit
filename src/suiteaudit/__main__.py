@@ -20,8 +20,8 @@
 
 Exit codes: 0 for PASS (and for WARN unless --fail-on any), 1 for FAIL and
 for NO DATA, 2 for a usage error, which includes a PATH that does not exist. A
-file that does not parse is not checked, and makes the verdict WARN rather than
-PASS. A finding can be set aside with a comment
+file that does not parse is not checked, nor is a test nested too deeply to be
+read, and either makes the verdict WARN rather than PASS. A finding can be set aside with a comment
 `# suiteaudit: ignore[rule]` on the flagged line or on the test's def line;
 set-aside findings are counted and reported, never silently dropped.
 
@@ -118,7 +118,7 @@ def _print_report(result, limit: int) -> None:
     print(f"  {result.n_files} test file(s), {result.n_tests} test(s)")
     if result.unparsed:
         print(f"  {len(result.unparsed)} file(s) could NOT be parsed "
-              f"and were not checked:")
+              f"or read in full:")
         for f, e in result.unparsed[:5]:
             print(f"    {f}: {e}")
 
