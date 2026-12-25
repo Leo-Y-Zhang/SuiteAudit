@@ -245,6 +245,10 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "command", None):
         parser.print_help()
         return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        # The report quotes code and file names; a console that lacks a letter
+        # (cp1252 on Windows) gets it escaped, not a traceback.
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return args.func(args)
     except KeyboardInterrupt:

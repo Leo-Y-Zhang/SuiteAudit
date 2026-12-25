@@ -111,6 +111,20 @@ class TestExitCodes(unittest.TestCase):
             self.assertEqual(run(["check", d])[0], 0)
             self.assertEqual(run(["check", d, "--fail-on", "any"])[0], 1)
 
+    def test_letters_the_console_lacks_are_escaped(self):
+        """A Windows pipe takes cp1252 only. The report quotes the line, and a
+        Cyrillic word in it ended the run with a traceback."""
+        with tempfile.TemporaryDirectory() as d:
+            write(d, "test_word.py", "def test_x():\n    assert '\u043c\u0438\u0440'\n")
+            console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+            with contextlib.redirect_stdout(console):
+                code = cli.main(["check", d])
+            console.flush()
+            out = console.buffer.getvalue().decode("cp1252")
+        self.assertEqual(code, 1)
+        self.assertIn(r"\u043c\u0438\u0440", out)
+        self.assertIn("VERDICT: FAIL", out)
+
     def test_no_command_prints_help_and_exits_2(self):
         code, out, _ = run([])
         self.assertEqual(code, 2)

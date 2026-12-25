@@ -12,6 +12,15 @@ All notable changes to SuiteAudit are recorded here. The format follows
   the run with a traceback and left every other file unchecked. Such a test is now
   listed as too deep to read, the rest of its file is still checked, and the
   verdict is `WARN` at best, or `NO DATA` when nothing else was there.
+- A test file with `# coding: rot13`, `zlib` or `undefined` ended the run with a
+  traceback. Python refuses such a file; it is now listed as one that was not
+  read, and the other files are checked. When no file could be read, the verdict
+  says so instead of "no test files were found".
+- In a file whose lines end in a bare carriage return, an encoding declared on the
+  second line was not seen. A file that Python refuses, or one where UTF-7 hides an
+  `assert True`, passed. Line ends are now read the way Python reads them.
+- A report that quotes a letter the console lacks (Cyrillic in a Windows pipe) ended
+  with a traceback. The letter is now printed escaped.
 - The GitHub Action takes `actions/setup-python` at a fixed commit instead of a tag
   that can be moved.
 
