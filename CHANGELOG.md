@@ -6,6 +6,8 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-25
+
 ### Fixed
 
 - `assert a + a + ...` with a thousand terms, and other very deep nesting, ended
@@ -201,5 +203,6 @@ definition: 18 are pytest's own example fixtures (left out with the new
   fail the gate; recognising project-specific assertion helpers is a
   configuration feature for a later release.
 
+[0.1.2]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.0
