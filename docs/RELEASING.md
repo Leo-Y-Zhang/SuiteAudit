@@ -33,8 +33,8 @@ publishes on a version tag; nothing is published without one.
 2. Tag and push the tag:
 
    ```
-   git tag v0.1.1
-   git push origin v0.1.1
+   git tag v0.1.2
+   git push origin v0.1.2
    ```
 
    The Release workflow then: checks the tag matches the version, runs the
@@ -42,7 +42,7 @@ publishes on a version tag; nothing is published without one.
    wheel into a fresh environment and runs it, publishes to PyPI through the
    `pypi` environment, and creates the GitHub release with the artifacts
    attached.
-3. Confirm: `pip install suiteaudit==0.1.1` in a fresh environment, then
+3. Confirm: `pip install suiteaudit==0.1.2` in a fresh environment, then
    `suiteaudit --version`.
 
 The workflow's actions are pinned to commit SHAs, with the tag each was
@@ -69,7 +69,7 @@ usable:
 ```yaml
 repos:
   - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-    rev: v0.1.1
+    rev: v0.1.2
     hooks:
       - id: suiteaudit
 ```

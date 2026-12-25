@@ -6,12 +6,15 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-25
+
 ### Fixed
 
 - `assert a + a + ...` with a thousand terms, and other very deep nesting, ended
   the run with a traceback and left every other file unchecked. Such a test is now
-  listed as too deep to read, the rest of its file is still checked, and the
-  verdict is `WARN` at best, or `NO DATA` when nothing else was there.
+  listed as too deep to read and the rest of its file is still checked; a file too
+  deep for Python's own parser is listed as a whole. The verdict is `WARN` at best,
+  or `NO DATA` when nothing else was there.
 - A test file with `# coding: rot13`, `zlib` or `undefined` ended the run with a
   traceback. Python refuses such a file; it is now listed as one that was not
   read, and the other files are checked. When no file could be read, the verdict
@@ -201,5 +204,6 @@ definition: 18 are pytest's own example fixtures (left out with the new
   fail the gate; recognising project-specific assertion helpers is a
   configuration feature for a later release.
 
+[0.1.2]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Leo-Y-Zhang/SuiteAudit/releases/tag/v0.1.0

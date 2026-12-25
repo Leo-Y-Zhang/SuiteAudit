@@ -114,7 +114,7 @@ into `PASS`.
 ```yaml
 repos:
   - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-    rev: v0.1.1
+    rev: v0.1.2
     hooks:
       - id: suiteaudit
 ```
@@ -126,7 +126,7 @@ like a test module but holds no tests (a `test_utils.py` of helpers) is
 ### GitHub Actions
 
 ```yaml
-- uses: Leo-Y-Zhang/SuiteAudit@v0.1.1
+- uses: Leo-Y-Zhang/SuiteAudit@v0.1.2
   with:
     path: tests          # default: .
     fail-on: high        # high (default), any, never
@@ -183,7 +183,7 @@ false positives**, from two rules:
 
 The one true positive was a test whose body was a docstring. That is what
 `empty-test` is for, and it stays flagged. The details are in
-[CHANGELOG.md](CHANGELOG.md); the regression tests for every shape above are
+[CHANGELOG.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/CHANGELOG.md); the regression tests for every shape above are
 in `tests/test_detectors.py`.
 
 The same three suites after the fix, as printed by `python tools/case_study.py`
@@ -260,7 +260,7 @@ The pydantic and pytest rows are one finding lower than 0.1.0 prints (105 and
 500): in each, a test that says `raise AssertionError(...)` was reported as
 asserting nothing. The other nine rows are unchanged.
 
-[PRINCIPLES.md](PRINCIPLES.md) is one page with the promises, the rules of the code and
+[PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.
 
 ## Layout
@@ -286,5 +286,5 @@ asks for attribution and nothing else, and section 3 grants you a patent licence
 for it explicitly.
 
 Contributions are taken under the [DCO](https://developercertificate.org/) —
-`git commit -s`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the bar a new rule
+`git commit -s`. See [CONTRIBUTING.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/CONTRIBUTING.md) for the bar a new rule
 has to clear.
