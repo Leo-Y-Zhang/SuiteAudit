@@ -274,7 +274,7 @@ The pydantic row is one finding lower than 0.1.0 prints (105): a test that says
 ## The third measurement took two rules back
 
 CPython's own test suite and the one of pandas, **53,828 tests**. The published
-0.1.3 reports 155 high, 5,427 medium and 171 low findings in the first, and 10,
+0.1.2 reports 155 high, 5,427 medium and 171 low findings in the first, and 10,
 1,029 and 3 in the second. Reading them showed two kinds of false alarm.
 
 **104 of the 119 high `empty-test` findings in CPython are doctests.** A function
