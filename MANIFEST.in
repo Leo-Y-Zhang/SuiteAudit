@@ -1,0 +1,7 @@
+# The source package runs its own tests: they read these files.
+include action.yml *.md
+graft .github
+graft docs
+graft tests
+graft tools
+global-exclude __pycache__ *.py[cod]
