@@ -297,9 +297,9 @@ The second table above follows the same rules: pytest went from 499 findings to
 suite were run with every unittest assertion counted. Of the 472 tests there whose
 finding went away and that could be run, 468 asserted something, and the other
 four raise `AssertionError` in a helper when a value is wrong. Of the 155 findings
-that remain there, 87 are honest tests too: their helper is imported from another
-file, which the tool does not read. These rules are in the source and not yet in a
-release.
+that remain there, 87 are honest tests too, 79 of them because their helper is
+imported from another file, which the tool does not read. These rules are in the
+source and not yet in a release.
 
 [PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.
