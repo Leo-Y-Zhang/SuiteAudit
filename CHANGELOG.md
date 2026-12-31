@@ -9,7 +9,7 @@ All notable changes to SuiteAudit are recorded here. The format follows
 ### Fixed
 
 - The tests can be run from the source package (sdist). Three of them failed there,
-  because `action.yml`, `tools/` and the workflows were not in it.
+  because files that they read, such as `action.yml` and `tools/`, were not in it.
 
 ## [0.1.3] - 2026-12-31
 
