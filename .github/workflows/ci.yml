@@ -95,6 +95,10 @@ jobs:
           /tmp/smoke/bin/python -m pip install --quiet dist/*.whl
           /tmp/smoke/bin/suiteaudit --version
           /tmp/smoke/bin/suiteaudit check tests
+      - name: The source package must pass its own tests
+        run: |
+          mkdir /tmp/source && tar -xzf dist/*.tar.gz -C /tmp/source --strip-components=1
+          cd /tmp/source && python -m unittest discover -s tests
       - name: verify from a wheel must explain itself, not trace back
         run: |
           set +e

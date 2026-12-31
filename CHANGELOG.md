@@ -6,6 +6,11 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The tests can be run from the source package (sdist). Three of them failed there,
+  because files that they read, such as `action.yml` and `tools/`, were not in it.
+
 ## [0.1.3] - 2026-12-31
 
 Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
