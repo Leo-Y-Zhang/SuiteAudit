@@ -124,7 +124,7 @@ into `PASS`.
 ```yaml
 repos:
   - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-    rev: v0.1.2
+    rev: v0.1.3
     hooks:
       - id: suiteaudit
 ```
@@ -136,7 +136,7 @@ like a test module but holds no tests (a `test_utils.py` of helpers) is
 ### GitHub Actions
 
 ```yaml
-- uses: Leo-Y-Zhang/SuiteAudit@v0.1.2
+- uses: Leo-Y-Zhang/SuiteAudit@v0.1.3
   with:
     path: tests          # default: .
     fail-on: high        # high (default), any, never
@@ -274,7 +274,7 @@ The pydantic row is one finding lower than 0.1.0 prints (105): a test that says
 ## The third measurement took two rules back
 
 CPython's own test suite and the one of pandas, **53,828 tests**. The published
-0.1.2 reports 155 high, 5,427 medium and 171 low findings in the first, and 10,
+0.1.3 reports 155 high, 5,427 medium and 171 low findings in the first, and 10,
 1,029 and 3 in the second. Reading them showed two kinds of false alarm.
 
 **104 of the 119 high `empty-test` findings in CPython are doctests.** A function
@@ -323,7 +323,7 @@ are the server's half of a test whose client half does the checking.
 
 Many medium findings belong to honest tests as well: their helper is imported, or
 they run a test of a base class in another file, as the extension arrays of pandas
-do. These rules are in the source and not yet in a release.
+do. These rules are in every release from 0.1.3 on.
 
 [PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.
