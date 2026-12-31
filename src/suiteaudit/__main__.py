@@ -45,18 +45,16 @@ RULE_HELP = {
         "The test body is empty, or contains only a docstring. Reported at "
         "low severity instead of high when a decorator the tool does not know "
         "wraps it, since that decorator may run the real test, and not at all "
-        "under `@pytest.mark.skip` or `@unittest.skip(...)`. A docstring with "
-        "`>>>` examples is a test when the file has doctest run it, with "
-        "`tests.addTests(doctest.DocTestSuite())` in `load_tests`, and an "
-        "example uses something from outside the docstring.",
+        "under `@pytest.mark.skip` or `@unittest.skip(...)`.",
         "It always passes, in every version of the code, forever. It is a "
         "placeholder that reads as coverage.",
         "A test that exists only so that a fixture, a setUpClass or a "
         "decorator runs: say so with `# suiteaudit: ignore[empty-test]`. A "
         "deliberate placeholder is better marked skipped, so that it reports "
-        "as skipped rather than as passing. Doctests that something outside the "
-        "file runs, such as `pytest --doctest-modules`: the tool reads one file "
-        "at a time.",
+        "as skipped rather than as passing. A docstring with `>>>` examples is a "
+        "test where something hands it to doctest: `load_tests` under unittest, "
+        "or `pytest --doctest-modules`. Plain pytest passes it unread, so it is "
+        "reported.",
     ),
     "tautology": (
         "The assertion's truth is fixed by the language before the code under "
@@ -85,8 +83,8 @@ RULE_HELP = {
     ),
     "no-assertion": (
         "The test runs code, and no assertion is found in it. When it calls a "
-        "function of the same file that holds one, the finding is a low note "
-        "that names the function and its line.",
+        "function of the same file that holds one, or one of pytest's line "
+        "matchers, the finding is a low note that names it and its line.",
         "Unless code from another file asserts for it, it can only fail by "
         "raising, so it catches crashes and nothing else. "
         "That is worth something, which is why this is a warning and not a "

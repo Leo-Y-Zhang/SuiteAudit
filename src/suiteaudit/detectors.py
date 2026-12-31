@@ -23,7 +23,6 @@ import builtins
 import functools
 import io
 import operator
-import os
 import re
 import tokenize
 from dataclasses import dataclass, field, replace
@@ -83,13 +82,12 @@ MOCK_SELF_ASSERTIONS = frozenset({
     "assert_awaited_with", "assert_awaited_once_with",
 })
 
-# pytest's own assertions about what a run printed, and the fixtures that run it:
-# `result = pytester.runpytest()`, `result.stdout.fnmatch_lines(["*1 passed*"])`.
+# pytest's own assertions about what a run printed:
+# `result.stdout.fnmatch_lines(["*1 passed*"])`.
 LINE_MATCHERS = frozenset({
     "fnmatch_lines", "fnmatch_lines_random", "no_fnmatch_line",
     "re_match_lines", "re_match_lines_random", "no_re_match_line",
 })
-PYTEST_RUNNERS = frozenset({"pytester", "testdir"})
 
 # Builtins that cannot be the system under test. Calling one of these in a
 # test body is not evidence that production code ran.
@@ -169,7 +167,6 @@ class TestFunction:
     class_name: str | None = None
     mocks: MockContext = DEFAULT_MOCK_CONTEXT
     helpers: Helpers | None = None
-    runs_doctests: bool = False
 
     @property
     def qualified(self) -> str:
@@ -367,32 +364,6 @@ class Helpers:
         return None
 
 
-def _runs_its_doctests(tree: ast.Module, path: str) -> bool:
-    """Does the file hand its own docstrings to unittest, the way the manual of
-    doctest shows? `load_tests` says `tests.addTests(doctest.DocTestSuite())` and
-    returns `tests`. That doctest is imported proves nothing."""
-    loader = next((n for n in tree.body if isinstance(n, ast.FunctionDef)
-                   and n.name == "load_tests"), None)
-    if loader is None or sum("load_tests" in (getattr(n, "name", None), getattr(n, "id", None))
-                             for n in ast.walk(tree)) > 1:  # who knows which one is used
-        return False
-    own = {"__name__", os.path.basename(path).removesuffix(".py")}
-    filled: set[str] = set()
-    for s in loader.body:
-        if isinstance(s, ast.Return):
-            return isinstance(s.value, ast.Name) and s.value.id in filled
-        if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
-                and _dotted(s.value.func)[1:] in (["addTest"], ["addTests"])):
-            continue
-        for suite in s.value.args:
-            if isinstance(suite, ast.Call) and _attr_name(suite.func) == "DocTestSuite":
-                module = suite.args[:1] + [k.value for k in suite.keywords if k.arg == "module"]
-                if all(_attr_name(m) in own for m in module) and not any(
-                        _attr_name(n) == "SKIP" for n in ast.walk(suite)):
-                    filled.add(_dotted(s.value.func)[0])
-    return False
-
-
 def collect_tests(tree: ast.AST, path: str) -> list[TestFunction]:
     ctx = mock_context(tree)
     module_classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
@@ -402,9 +373,9 @@ def collect_tests(tree: ast.AST, path: str) -> list[TestFunction]:
             out.append(TestFunction(node.name, node, path, mocks=ctx))
         elif isinstance(node, ast.ClassDef) and _is_test_class(node, module_classes):
             _collect_class(node, node.name, path, ctx, out)
-    helpers, runs_doctests = Helpers(tree), _runs_its_doctests(tree, path)
+    helpers = Helpers(tree)
     for test in out:
-        test.helpers, test.runs_doctests = helpers, runs_doctests
+        test.helpers = helpers
     return out
 
 
@@ -507,80 +478,6 @@ def _assertion_nodes(fn) -> list[ast.AST]:
                 # pytest.raises(...) as a context manager is a real expectation
                 found.append(n)
     return found
-
-
-def _matches_the_output(test: TestFunction) -> bool:
-    """Does the test check what pytest printed: `result.stdout.fnmatch_lines([...])`?
-
-    Only a statement of the test itself counts, on something that the fixture
-    `pytester` ran, with nothing before it that could end the test and a text to
-    look for: `[]` and `["*"]` match every output.
-    """
-    fn = test.node
-    given = {a.arg for a in fn.args.args + fn.args.kwonlyargs}
-    ran = (PYTEST_RUNNERS & given) - test.mocks.elsewhere  # a fixture of the file's own
-    if not all(map(_is_inert_decorator, fn.decorator_list)):
-        return False
-    for s in fn.body:
-        if isinstance(s, (*_FUNCTIONS, ast.ClassDef)):
-            continue
-        if any(isinstance(n, (ast.Return, ast.Raise)) for n in ast.walk(s)) or _is_skip(s):
-            return False
-        value = getattr(s, "value", None)
-        if (isinstance(s, ast.Expr) and isinstance(value, ast.Call)
-                and _attr_name(value.func) in LINE_MATCHERS and _root_name(value.func) in ran
-                and any(isinstance(n, ast.Constant) and isinstance(n.value, str)
-                        and n.value.strip(" .*+?") for a in value.args[:1] for n in ast.walk(a))):
-            return True
-        bound = {n.id for n in ast.walk(s)
-                 if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-        if isinstance(s, ast.Assign) and _root_name(value) in ran:
-            ran = ran | bound
-        else:
-            ran = ran - bound
-    return False
-
-
-# The part of an example that is sure to run. A body may never be entered, and what
-# goes wrong in a `try` may be caught. Of anything not named here, every part runs.
-_SURE_TO_RUN = {
-    ast.If: "test", ast.IfExp: "test", ast.While: "test", ast.Match: "subject",
-    ast.For: "iter", ast.AsyncFor: "iter", ast.comprehension: "iter",
-    ast.With: "items", ast.AsyncWith: "items", ast.BoolOp: "values", ast.Compare: "left",
-    ast.ListComp: "generators", ast.SetComp: "generators", ast.DictComp: "generators",
-    ast.GeneratorExp: None, ast.Lambda: None, ast.Try: None, ast.TryStar: None,
-    ast.FunctionDef: None, ast.AsyncFunctionDef: None,
-}
-_SWALLOWS = frozenset({"suppress", "contextlib"})
-
-
-def _examples_can_fail(doc: str) -> bool:
-    """Does doctest run an example in `doc` that is sure to use something from
-    outside the docstring? `>>> # TODO` is no example, one marked `+SKIP` is not
-    run, and `>>> 1` with a 1 below it is as true as `assert True`."""
-    if ">>>" not in doc:
-        return False
-    import doctest  # few files need it, and it brings a dozen other modules along
-    try:
-        tree = ast.parse("".join(e.source for e in doctest.DocTestParser().get_examples(doc)
-                                 if not e.options.get(doctest.SKIP)))
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        # not to be read by doctest, no Python, or nested too deeply
-        return False
-    own = {getattr(n, "name", None) or n.id for n in ast.walk(tree)
-           if isinstance(n, (*_FUNCTIONS, ast.ClassDef))
-           or isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
-    todo: list[ast.AST] = [tree]
-    while todo:
-        n = todo.pop()
-        if isinstance(n, ast.Name) and n.id not in own | BUILTIN_NAMES | _SWALLOWS:
-            return True
-        if type(n) not in _SURE_TO_RUN:
-            todo.extend(ast.iter_child_nodes(n))
-        elif part := _SURE_TO_RUN[type(n)]:
-            runs = getattr(n, part)  # of several, only the first is sure
-            todo.append(runs[0] if isinstance(runs, list) else runs)
-    return False
 
 
 def _mock_variables(fn, ctx: MockContext) -> set[str]:
@@ -935,12 +832,13 @@ def detect_no_assertion(test: TestFunction) -> list[Finding]:
     still a smoke test -- it fails if the call raises -- so this is medium, not
     high, and says so.
 
-    When the test calls a function of the same file that holds an assertion, the
-    finding names it and is a low note: `check(got)` may well be the assertion,
-    and the reader sees with one look what the tool cannot prove, see `Helpers`.
+    When the test calls a function of the same file that holds an assertion, or one
+    of pytest's line matchers, the finding names it and is a low note: `check(got)`
+    may well be the assertion, and the reader sees with one look what the tool
+    cannot prove, see `Helpers`.
     """
     fn = test.node
-    if _assertion_nodes(fn) or _matches_the_output(test):
+    if _assertion_nodes(fn):
         return []
     body = [s for s in fn.body if not isinstance(s, ast.Pass)]
     body = [s for s in body
@@ -957,6 +855,15 @@ def detect_no_assertion(test: TestFunction) -> list[Finding]:
             detail=f"asserts nothing itself; {helper.name}() in line {helper.lineno} holds an "
                    "assertion, and only reading it shows whether that one can fail",
             evidence=f"calls {helper.name}(), line {helper.lineno}")]
+    matcher = next((c for c in _calls(fn) if _attr_name(c.func) in LINE_MATCHERS), None)
+    if matcher:
+        name = _attr_name(matcher.func)
+        return [Finding(
+            rule="no-assertion", severity="low", test=test.qualified,
+            file=test.file, line=fn.lineno,
+            detail=f"asserts nothing itself; {name}() in line {matcher.lineno} is pytest's check of "
+                   "what a run printed, and only reading it shows whether it can fail",
+            evidence=f"calls {name}(), line {matcher.lineno}")]
     return [Finding(
         rule="no-assertion", severity="medium", test=test.qualified,
         file=test.file, line=fn.lineno,
@@ -969,8 +876,7 @@ def detect_empty_test(test: TestFunction) -> list[Finding]:
     """A test whose body does nothing at all. It cannot fail, ever.
 
     A placeholder marked skipped is not reported: it shows up as skipped, never
-    as passed, which is what `explain empty-test` tells the reader to do. Neither
-    is a docstring with examples in a file that has doctest run them.
+    as passed, which is what `explain empty-test` tells the reader to do.
 
     Unless a decorator the tool does not know is wrapped around it: a project
     can write `@checks_that(...)` and put the whole test in the decorator, and
@@ -992,16 +898,12 @@ def detect_empty_test(test: TestFunction) -> list[Finding]:
             detail="body is empty, but a decorator the tool does not know may "
                    "run the test around it",
             evidence=f"decorated by @{ast.unparse(unknown[0])[:70]}")]
-    doc = ast.get_docstring(fn, clean=False) or ""
-    if test.runs_doctests and _examples_can_fail(doc):
-        return []
     return [Finding(
         rule="empty-test", severity="high", test=test.qualified,
         file=test.file, line=fn.lineno,
         detail="body is empty or only a docstring; this test always passes" + (
-            "" if ">>>" not in doc else
-            "; no example in it that runs uses anything from outside it"
-            if test.runs_doctests else "; nothing in this file runs its examples"),
+            "; its examples run only where something hands them to doctest, and pytest "
+            "does not unless it is told to" if ">>>" in (ast.get_docstring(fn) or "") else ""),
         evidence="no executable statements")]
 
 

@@ -8,17 +8,6 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
 
-### Fixed
-
-- `empty-test` called a doctest a test that always passes. A docstring with
-  examples is left alone when the file has doctest run it, with
-  `tests.addTests(doctest.DocTestSuite())` in `load_tests`, and an example is sure
-  to use something from outside the docstring. An import of doctest, `>>> # TODO`,
-  `>>> pass` and an example marked `+SKIP` change nothing.
-- `no-assertion` reported the tests of pytest plugins, which assert with pytest's
-  line matchers (`result.stdout.fnmatch_lines([...])`). They count as an assertion
-  when the fixture `pytester` ran the result and there is a text to look for.
-
 ### Changed
 
 - `no-assertion` said "asserts nothing" about tests that leave it to a helper. When
@@ -26,6 +15,10 @@ Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
   is now a low note that names the function and its line. It does not go away, and
   a dead `assert True` beside such a helper still fails the run: whether the
   assertion in the helper runs and can fail, the tool does not judge.
+- The same low note names one of pytest's line matchers
+  (`result.stdout.fnmatch_lines([...])`), which assert what a run printed.
+- An `empty-test` finding on a docstring with `>>>` examples says that they run only
+  where something hands them to doctest, which plain pytest does not do.
 - The text of a `no-assertion` finding says that code from another file, which the
   tool does not read, may assert.
 - `tools/case_study.py` measures CPython and pandas as well, and prints the medium

@@ -10,7 +10,6 @@ candidate of this tool when it was pointed at popular open-source suites.
 """
 from __future__ import annotations
 
-import doctest
 import os
 import sys
 import unittest
@@ -1477,141 +1476,41 @@ CHECK = "def check(x):\n    assert x\n"
 
 
 class TestDoctests(unittest.TestCase):
-    """CPython's own suite: 104 functions whose docstring is the test were
-    reported as tests that always pass. doctest runs every one of them."""
+    """104 functions in CPython's own suite have a docstring for a test. unittest runs
+    them through `load_tests`; pytest passes them unread. Two versions of a rule that
+    told them apart by the syntax tree let tests pass that cannot fail."""
 
-    RUNS = "def load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n"
     BODY = 'def test_parser():\n    """\n    >>> parse("1")\n    1\n    """\n'
 
-    def test_a_doctest_that_the_file_has_run_is_left_alone(self):
-        for call in ("addTests(doctest.DocTestSuite())", "addTest(DocTestSuite())",
-                     "addTests(doctest.DocTestSuite(__name__))", "addTest(DocTestSuite(module=__name__))",
-                     "addTest(doctest.DocTestSuite(test_parser, setUp=begin))"):
-            setup = f"def load_tests(loader, tests, pattern):\n    tests.{call}\n    return tests\n"
-            self.assertEqual(judged(setup + self.BODY, "tests/test_parser.py"), [], call)
-        method = "class TestX:\n" + block(self.BODY, 4)
-        self.assertEqual(judged(method + self.RUNS), [])
-
-    def test_a_file_that_does_not_run_its_doctests(self):
-        """That doctest is imported, or named in a comment, runs nothing."""
-        run = "tests.addTests(doctest.DocTestSuite())"
-        for setup in ("", "import doctest\n", "# import doctest\n", "from doctest import DocTestSuite\n",
-                      f"def unused(tests):\n    {run}\n", "doctest.DocTestSuite()\n",
-                      "def load_tests(loader, tests, pattern):\n    doctest.DocTestSuite()\n    return tests\n",
-                      f"def load_tests(loader, tests, pattern):\n    return tests\n    {run}\n",
-                      f"def load_tests(loader, tests, pattern):\n    if False:\n        {run}\n    return tests\n",
-                      self.RUNS + "def load_tests(loader, tests, pattern):\n    return tests\n",
-                      self.RUNS + "load_tests = None\n", "async " + self.RUNS, self.RUNS + "del load_tests\n",
-                      self.RUNS.replace("return tests", "return loader.loadTestsFromName('app')"),
-                      self.RUNS.replace("return tests", "return other"), self.RUNS.replace("tests.add", "log.add"),
-                      self.RUNS.replace("Suite()", "Suite(optionflags=doctest.SKIP)"),
-                      self.RUNS.replace("Suite()", "Suite(parser)"),
-                      self.RUNS.replace("Suite()", "Suite(module=parser)"),
-                      self.RUNS.replace("Suite()", "Suite('parser')")):
-            self.assertEqual(judged(setup + self.BODY), EMPTY, setup)
-        findings, _ = analyse_source(self.BODY, "t.py")
-        self.assertIn("nothing in this file runs its examples", findings[0].detail)
-
-    def test_a_decorator_the_tool_does_not_know_keeps_its_note(self):
-        self.assertEqual(judged(self.RUNS + "@quiet\n" + self.BODY), [("empty-test", "low")])
-
-    def test_only_an_example_that_doctest_runs_counts(self):
-        """`>>> # TODO` is no example, and one marked `+SKIP` is not run. doctest
-        itself is the judge here: it runs each docstring."""
-        for lines, runs in (((">>> # TODO: write this test",), False),
-                            ((">>>   # TODO", "1"), False),
-                            ((">>> # TODO", ">>> # and this", ">>>"), False),
-                            (("Prints >>> run()",), False),
-                            (("Prints a line.",), False),
-                            ((">>> run()  # doctest: +SKIP", "1"), False),
-                            ((">>> run()  #doctest: +ELLIPSIS, +SKIP",), False),
-                            ((">>> (1,", "...  run())  # doctest: +SKIP"), False),
-                            ((">>> run()",), True),
-                            ((">>>\trun()",), True),
-                            ((">>> run()  # doctest: +ELLIPSIS",), True),
-                            ((">>> run('# doctest: +SKIP')",), True),
-                            ((">>> run()  # doctest: +SKIP", ">>> run()"), True),
-                            ((">>> # the usual case", ">>> run()"), True),
-                            ((">>> # the usual case", "... run()", "1"), True),
-                            ((">>>", "... run()"), True),
-                            ((">>> # one", "...", "... # two", "... run()"), True)):
-            doc = block("\n".join(lines), 4)
-            ran = []
-            examples = doctest.DocTestParser().get_doctest(
-                doc, {"run": lambda *args, ran=ran: ran.append(args)}, "x", None, None)
-            doctest.DocTestRunner().run(examples, out=lambda text: None)
-            self.assertEqual(bool(ran), runs, lines)
-            self.assertEqual(judged(f"{self.RUNS}def test_x():\n    r'''\n{doc}    '''\n"),
-                             [] if runs else EMPTY, lines)
-
-    def test_an_example_that_uses_nothing_but_itself_cannot_fail(self):
-        """`>>> pass` is a docstring's `assert True`."""
-        for lines in (">>> pass", ">>> 1\n1", ">>> 'todo'\n'todo'", ">>> assert True", ">>> x = 1\n>>> x\n1",
-                      ">>> print('done')\ndone", ">>> def f(a):\n...     return a\n>>> f(1)\n1",
-                      ">>> class A:\n...     pass\n>>> a = A()", ">>> [x for x in range(2)]\n[0, 1]",
-                      ">>> import app", ">>> to do", ">>>run()",
-                      # what would fail never runs, or its failure is caught
-                      ">>> def f():\n...     run()", ">>> f = lambda: run()", ">>> def f():\n...     run()\n>>> f()",
-                      ">>> class A:\n...     def go(self):\n...         run()", ">>> todo = (run() for _ in 'ab')",
-                      ">>> try:\n...     run()\n... except Exception:\n...     pass",
-                      ">>> with contextlib.suppress(Exception):\n...     run()",
-                      ">>> if False:\n...     run()", ">>> while 0:\n...     run()", ">>> for _ in ():\n...     run()",
-                      ">>> False and run()\nFalse", ">>> run() if False else 1\n1", ">>> 1 > 2 > run()\nFalse", ">>> [run() for _ in []]\n[]",
-                      ">>> match 1:\n...     case 2:\n...         run()"):
-            source = f"{self.RUNS}def test_x():\n    '''\n{block(lines, 4)}    '''\n"
-            self.assertEqual(judged(source), EMPTY, lines)
-        for lines in (">>> x = run()\n>>> x\n1", ">>> import app\n>>> app.run()\n1",
-                      ">>> with run() as r:\n...     r.go()", ">>> for x in run():\n...     print(x)",
-                      ">>> [x for x in run()]\n[1]", ">>> run() == 1 and True\nTrue", ">>> not run(1)[0].x\nTrue"):
-            source = f"{self.RUNS}def test_x():\n    '''\n{block(lines, 4)}    '''\n"
-            self.assertEqual(judged(source), [], lines)
-
-    def test_an_example_too_deep_to_read_hides_nothing_else(self):
-        for example in ("-" * 20000 + "1", "(" * 5000 + "1" + ")" * 5000, "1" + " + 1" * 5000):
-            doc = f"'''\n    >>> run({example})\n    '''"
-            source = f"{self.RUNS}def test_x():\n    {doc}\ndef test_y():\n    pass\n"
-            findings, _ = analyse_source(source, "t.py")
-            self.assertIn(("test_y", "high"), [(f.test, f.severity) for f in findings], example[:9])
+    def test_a_docstring_with_examples_is_reported_and_says_when_it_runs(self):
+        for setup in ("", "import doctest\n",
+                      "def load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n",
+                      "def load_tests(loader, tests, pattern):\n    if not os.environ.get('RUN'):\n        return tests\n"
+                      "    tests.addTests(doctest.DocTestSuite())\n    return tests\n"):
+            findings, _ = analyse_source(setup + self.BODY, "t.py")
+            self.assertEqual([(f.rule, f.severity) for f in findings], EMPTY, setup)
+            self.assertIn("hands them to doctest", findings[0].detail)
+        for doc in ("", "Prints a line."):
+            findings, _ = analyse_source(f'def test_x():\n    """{doc}"""\n', "t.py")
+            self.assertNotIn("doctest", findings[0].detail)
 
 
 class TestLineMatchers(unittest.TestCase):
     """`result.stdout.fnmatch_lines([...])` is how a pytest plugin's tests assert:
-    427 of the 499 findings in pytest's own suite."""
+    427 of the 499 findings in pytest's own suite. `["*"]` matches every output, so
+    the finding stays, as a low note that says where to look."""
 
-    def matched(self, body, args="self, pytester", setup=""):
-        return judged(f"{setup}class TestX:\n    def test_x({args}):\n{block(body, 8)}")
-
-    def test_what_pytest_printed_is_checked(self):
+    def test_the_finding_names_the_matcher(self):
         for name in ("fnmatch_lines", "fnmatch_lines_random", "re_match_lines",
                      "re_match_lines_random", "no_fnmatch_line", "no_re_match_line"):
-            self.assertEqual(self.matched(f"pytester.runpytest().stdout.{name}(['*1 passed*'])"), [], name)
-        for body in ("result = pytester.runpytest()\nresult.stderr.fnmatch_lines([f'*{x} failed*'])",
-                     "def hook():\n    return 1\nr = pytester.run()\nr.stdout.fnmatch_lines('*x*')",
-                     "p = pytester.mkdir('a')\nr = pytester.run(p)\nif p:\n    log()\nr.stdout.fnmatch_lines(['a'])"):
-            self.assertEqual(self.matched(body), [], body)
-        self.assertEqual(self.matched("testdir.run().stdout.fnmatch_lines(['x'])", "self, *, testdir"), [])
-
-    def test_what_only_looks_like_it(self):
-        run = "r = pytester.runpytest()\n"
-        for body in (run + "r.stdout.fnmatch_lines([])", run + "r.stdout.fnmatch_lines(['*'])",
-                     run + "r.stdout.re_match_lines(('.*', ''))", run + "lines = []\nr.stdout.fnmatch_lines(lines)", run + "r.stdout.fnmatch_lines()",
-                     run + "r.stdout.fnmatch_lines", run + "log(r.stdout.fnmatch_lines)",
-                     run + "check = lambda: r.stdout.fnmatch_lines(['x'])",
-                     run + "def check():\n    r.stdout.fnmatch_lines(['x'])",
-                     run + "if False:\n    r.stdout.fnmatch_lines(['x'])",
-                     run + "try:\n    r.stdout.fnmatch_lines(['x'])\nexcept BaseException:\n    pass",
-                     run + "return\nr.stdout.fnmatch_lines(['x'])",
-                     run + "if r:\n    return\nr.stdout.fnmatch_lines(['x'])",
-                     run + "pytest.skip('later')\nr.stdout.fnmatch_lines(['x'])",
-                     run + "r = Mock()\nr.stdout.fnmatch_lines(['x'])",
-                     run + "for r in fakes():\n    pass\nr.stdout.fnmatch_lines(['x'])",
-                     "m = Mock()\nm.stdout.fnmatch_lines(['x'])", "run().stdout.fnmatch_lines(['x'])"):
-            self.assertEqual(self.matched(body), SMOKE, body)
-        body = "pytester.runpytest().stdout.fnmatch_lines(['x'])"
-        self.assertEqual(self.matched(body, "self"), SMOKE)
-        self.assertEqual(judged(f"@quiet\ndef test_x(pytester):\n    {body}\n"), SMOKE)
-        self.assertEqual(judged(f"@pytest.mark.slow\ndef test_x(pytester):\n    {body}\n"), [])
-        self.assertEqual(self.matched(body, setup="@pytest.fixture\ndef pytester():\n    return Mock()\n"), SMOKE)
+            for lines in ("['*1 passed*']", "['*']", "[]"):
+                source = f"def test_x(pytester):\n    r = pytester.runpytest()\n    r.stdout.{name}({lines})\n"
+                findings, _ = analyse_source(source, "t.py")
+                self.assertEqual([(f.rule, f.severity) for f in findings], NOTE, source)
+                self.assertEqual(findings[0].evidence, f"calls {name}(), line 3")
+        self.assertEqual(judged("def test_x(pytester):\n    pytester.runpytest().stdout.fnmatch_lines\n"), SMOKE)
+        self.assertEqual(judged("def test_x(r):\n    r.stdout.fnmatch_lines(['x'])\n    assert True\n"),
+                         [("tautology", "high")])
 
 
 class TestHelpers(unittest.TestCase):

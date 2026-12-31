@@ -21,7 +21,8 @@ Checked: 2026-12-31
   (`.github/workflows/ci.yml`).
 - What cannot be proven from the syntax tree is said, and nothing is set aside for it. A helper that holds an assertion turns
   `no-assertion` into a low note with its line (`Helpers` in `src/suiteaudit/detectors.py`); it never removes a finding and
-  never softens a high one. Two versions of that rule that did let through dozens of tests that cannot fail.
+  never softens a high one. Two versions of that rule that did let through dozens of tests that cannot fail, and so did two
+  versions of a rule for doctests.
 - A rule that makes a finding go away lists what counts, never what does not: whatever nobody thought of is still reported.
 - Every number we measured comes from `tools/case_study.py`, which fetches thirteen projects at fixed commits, prints the
   tables of the README and lists the high findings by file and line. What such a finding is worth, we decided by reading it.
@@ -38,8 +39,8 @@ against changed code.
 | A suite passes although nothing was looked at | `NO DATA` is an error, also when a comment or `--exclude` took everything away | `tests/test_audit.py::test_suppression_cannot_turn_no_data_into_pass` and `tests/test_cli.py::test_no_data_exits_1_by_default` |
 | A pull request hides an empty test behind an ignore comment | The report names every finding that was set aside and counts them | `tests/test_cli.py::test_text_report_mentions_set_aside_findings` |
 | A test that cannot fail passes because it calls something that asserts, or is named like it | A helper only ever changes the wording and the rank of the medium finding; the test is reported, and `assert True` beside the call still fails the run | `tests/test_detectors.py::test_a_test_that_cannot_fail_is_always_reported` and `tests/test_cli.py::test_a_helper_does_not_open_the_gate` |
-| An empty test passes as a doctest | The file has to hand itself to doctest, and an example has to use something from outside the docstring | `tests/test_detectors.py::test_a_file_that_does_not_run_its_doctests` and `tests/test_detectors.py::test_an_example_that_uses_nothing_but_itself_cannot_fail` |
-| Honest tests are called unable to fail, and the tool is switched off | About half of the tests hold shapes that must stay without a finding, most of them met in real projects | `tests/test_detectors.py::test_contract_test_that_calls_the_system_is_not_flagged` and `tests/test_detectors.py::test_a_doctest_that_the_file_has_run_is_left_alone` |
+| An empty test passes as a doctest | A docstring with examples is reported like any other empty test, and the finding says when they run | `tests/test_detectors.py::test_a_docstring_with_examples_is_reported_and_says_when_it_runs` |
+| Honest tests are called unable to fail, and the tool is switched off | About half of the tests hold shapes that must stay without a finding, most of them met in real projects | `tests/test_detectors.py::test_contract_test_that_calls_the_system_is_not_flagged` |
 | One very deeply nested line stops the whole run with a traceback, and the other files are never checked | That test is listed as too deep to read; the rest of its file and the other files are checked, and the verdict is no pass | `tests/test_audit.py::test_a_deeply_nested_line_is_recorded_not_fatal` and `tests/test_audit.py::test_a_deep_line_hides_only_its_own_test` |
 | A changed tool or package reaches everybody who uses the GitHub Action | Every action we use, in `action.yml` and in our own workflows, is pinned to an exact commit | `tests/test_pins.py::test_every_action_is_pinned_to_a_commit` |
 | Somebody else publishes a version under our name | No key is stored anywhere; only a version tag in this repository can publish, after the whole suite has passed | `.github/workflows/release.yml` |
