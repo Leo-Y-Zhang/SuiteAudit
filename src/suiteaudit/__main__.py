@@ -44,8 +44,10 @@ RULE_HELP = {
     "empty-test": (
         "The test body is empty, or contains only a docstring. Reported at "
         "low severity instead of high when a decorator the tool does not know "
-        "wraps it, since that decorator may run the real test, and not at all "
-        "under `@pytest.mark.skip` or `@unittest.skip(...)`.",
+        "wraps it, since that decorator may run the real test, or when the "
+        "docstring holds `>>>` examples and the file never mentions doctest. "
+        "Not at all in a file that imports doctest, nor under "
+        "`@pytest.mark.skip` or `@unittest.skip(...)`.",
         "It always passes, in every version of the code, forever. It is a "
         "placeholder that reads as coverage.",
         "A test that exists only so that a fixture, a setUpClass or a "
@@ -79,12 +81,14 @@ RULE_HELP = {
         "actually called. If the rule fires, nothing was.",
     ),
     "no-assertion": (
-        "The test runs code but asserts nothing.",
+        "The test runs code but asserts nothing, neither itself nor through "
+        "a helper defined in the same file.",
         "It can only fail by raising, so it catches crashes and nothing else. "
         "That is worth something, which is why this is a warning and not a "
         "failure.",
-        "Deliberate smoke tests, and tests whose whole purpose is that a call "
-        "does not raise. Both are defensible; say so in the test name, or "
+        "A test whose helper is imported from another file: the tool reads "
+        "one file at a time. Deliberate smoke tests, and tests whose whole purpose is that a call "
+        "does not raise. All are defensible; say so in the test name, or "
         "mark the test `# suiteaudit: ignore[no-assertion]`.",
     ),
 }

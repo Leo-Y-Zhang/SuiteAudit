@@ -53,10 +53,10 @@ cheapest route is a mock asserting on itself.
 
 | rule | severity | what it means |
 |---|---|---|
-| `empty-test` | high, or low under a decorator the tool does not know | body is empty or a docstring; always passes |
+| `empty-test` | high, or low under a decorator the tool does not know or with a doctest nothing runs | body is empty or a docstring; always passes |
 | `tautology` | high, or low beside real assertions | `assert True`, `assertEqual(2, 2)`, `assert x is x`, `assert (x == 1, "msg")`; never `assert False`, which is a fail-marker |
 | `mock-only` | high | every assertion inspects a mock the test itself built, and nothing but mocks and builtins is called; no production code runs |
-| `no-assertion` | medium | runs code but asserts nothing, so it only catches crashes |
+| `no-assertion` | medium | runs code but asserts nothing, neither itself nor through a helper in the same file, so it only catches crashes |
 
 `mock-only` is the one that matters. It is the characteristic shape of a
 generated test: construct a double, assert the double was called, go green.
@@ -238,14 +238,14 @@ The eight suites after the fix, as printed by `python tools/case_study.py`
 
 | suite | commit | tests | findings | high | low | verdict |
 |---|---|---|---|---|---|---|
-| pallets/flask | `d318b68` | 372 | 10 | 0 | 0 | WARN |
+| pallets/flask | `d318b68` | 372 | 2 | 0 | 0 | WARN |
 | encode/httpx | `b5addb6` | 539 | 2 | 0 | 0 | WARN |
 | Textualize/rich | `9d8f9a3` | 694 | 10 | 0 | 0 | WARN |
-| pydantic/pydantic | `2261ae1` | 2799 | 104 | 0 | 0 | WARN |
-| pytest-dev/pytest (excluding example_scripts/*) | `431f3e1` | 2741 | 499 | 0 | 0 | WARN |
-| django/django | `177fb98` | 9745 | 423 | 2 | 1 | FAIL |
-| psf/black | `20622e1` | 259 | 25 | 0 | 0 | WARN |
-| urllib3/urllib3 | `278d98d` | 883 | 55 | 0 | 0 | WARN |
+| pydantic/pydantic | `2261ae1` | 2799 | 93 | 0 | 0 | WARN |
+| pytest-dev/pytest (excluding example_scripts/*) | `431f3e1` | 2741 | 27 | 0 | 0 | WARN |
+| django/django | `177fb98` | 9745 | 273 | 2 | 1 | FAIL |
+| psf/black | `20622e1` | 259 | 12 | 0 | 0 | WARN |
+| urllib3/urllib3 | `278d98d` | 883 | 30 | 0 | 0 | WARN |
 
 Every medium finding is `no-assertion`. The two high findings are the two
 deliberately empty Django tests; the low finding is the decorated one. Across
@@ -256,9 +256,46 @@ The Django row covers the 628 files the tool opens. The suite has 218 more,
 nearly all named `tests.py` and holding 8,143 tests, which it does not open on
 its own (see "What it does not claim").
 
-The pydantic and pytest rows are one finding lower than 0.1.0 prints (105 and
-500): in each, a test that says `raise AssertionError(...)` was reported as
-asserting nothing. The other nine rows are unchanged.
+## The third measurement was the largest, and the most embarrassing
+
+CPython's own test suite and the one of pandas, **53,828 tests**, run with the
+published 0.1.2:
+
+- **104 of CPython's 119 `empty-test` findings were doctests.** A function whose
+  body is a docstring with `>>>` examples is a test, and doctest runs it. In a
+  file that imports doctest it is now left alone. In a file that does not, it is
+  a low note, because a plain test runner calls the function and passes it.
+- **`no-assertion` said "asserts nothing" about tests that end in
+  `self.check(got)`.** The helper, a few lines further up in the same file,
+  asserts plenty. Helpers in the same file are now followed, through as many
+  steps and base classes as it takes. So are `eq = self.assertEqual`,
+  `super().test_x()` when the replaced test is in another file, and the line
+  matchers pytest gives to plugin authors (`result.stdout.fnmatch_lines`).
+
+| suite | commit | tests | findings in 0.1.2 | findings now | high | low | verdict |
+|---|---|---|---|---|---|---|---|
+| python/cpython | `b3fb635` | 30365 | 5753 | 1919 | 47 | 173 | FAIL |
+| pandas-dev/pandas | `ca0c74c` | 23463 | 1042 | 600 | 10 | 3 | FAIL |
+
+All ten serious findings in pandas are tests with an empty body, green since the
+day they were written. Most are placeholders like this one, and a few switch off
+an inherited test on purpose:
+
+```python
+def test_replace_limit(self):
+    # TODO
+    pass
+```
+
+The 47 in CPython are a boundary of the tool. 28 of them check the language
+itself (`assertEqual(7 // 2, 3)`), and in the one project where the language is
+the code under test, that is a real test. Two more, in `test_socket.py`, are the
+server's half of a test whose client half does the checking.
+
+The second table above shows the same rules: pytest went from 499 findings to
+27, Django from 423 to 273. A helper imported from another file is still
+unknown to the tool, so some of the medium findings that remain are honest tests
+too. These rules are in the source and not yet in a release.
 
 [PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.

@@ -6,6 +6,24 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 ## [Unreleased]
 
+Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
+
+### Fixed
+
+- `empty-test` called a doctest a test that always passes: 104 of the 119 high
+  findings in CPython. A docstring with `>>>` examples is left alone in a file
+  that imports doctest, and is a low note in one that does not.
+- `no-assertion` reported tests whose assertions sit in a helper of the same file
+  (`self.check(got)`), behind a short name (`eq = self.assertEqual`), in the test
+  they replace (`super().test_x()`), or in pytest's line matchers
+  (`stdout.fnmatch_lines`). CPython goes from 5,427 such findings to 1,699,
+  pandas from 1,029 to 587, pytest from 499 to 27.
+- A dead `assert True` beside such a helper failed the gate; it is a low note now.
+
+### Changed
+
+- `tools/case_study.py` measures CPython and pandas as well.
+
 ## [0.1.2] - 2026-12-25
 
 ### Fixed

@@ -1,5 +1,5 @@
 # Principles
-Checked: 2026-12-24
+Checked: 2026-12-31
 
 ## Product principles
 - Names the tests of a Python project that cannot fail, whatever the code does. Every high finding can be confirmed by
@@ -19,7 +19,7 @@ Checked: 2026-12-24
   was set aside by a comment is counted and listed, and never changes `NO DATA`.
 - The tool must pass its own check, and the pipeline proves each time that the check can also fail
   (`.github/workflows/ci.yml`).
-- Every number we measured comes from `tools/case_study.py`, which fetches eleven projects at fixed commits and measures
+- Every number we measured comes from `tools/case_study.py`, which fetches thirteen projects at fixed commits and measures
   again.
 
 ## Threat model
@@ -33,7 +33,7 @@ against changed code.
 | A stranger's test file runs code on the machine that checks it | Files are parsed, never loaded, and constants are worked out by our own list of operations | `tests/test_audit.py::test_nothing_in_an_audited_folder_is_ever_executed` |
 | A suite passes although nothing was looked at | `NO DATA` is an error, also when a comment or `--exclude` took everything away | `tests/test_audit.py::test_suppression_cannot_turn_no_data_into_pass` and `tests/test_cli.py::test_no_data_exits_1_by_default` |
 | A pull request hides an empty test behind an ignore comment | The report names every finding that was set aside and counts them | `tests/test_cli.py::test_text_report_mentions_set_aside_findings` |
-| Honest tests are called unable to fail, and the tool is switched off | About half of the tests hold shapes that must stay without a finding, most of them met in real projects | `tests/test_detectors.py::test_contract_test_that_calls_the_system_is_not_flagged` |
+| Honest tests are called unable to fail, and the tool is switched off | About half of the tests hold shapes that must stay without a finding, most of them met in real projects | `tests/test_detectors.py::test_contract_test_that_calls_the_system_is_not_flagged` and `tests/test_detectors.py::test_a_helper_reached_through_other_helpers` |
 | One very deeply nested line stops the whole run with a traceback, and the other files are never checked | That test is listed as too deep to read; the rest of its file and the other files are checked, and the verdict is no pass | `tests/test_audit.py::test_a_deeply_nested_line_is_recorded_not_fatal` and `tests/test_audit.py::test_a_deep_line_hides_only_its_own_test` |
 | A changed tool or package reaches everybody who uses the GitHub Action | Every action we use, in `action.yml` and in our own workflows, is pinned to an exact commit | `tests/test_pins.py::test_every_action_is_pinned_to_a_commit` |
 | Somebody else publishes a version under our name | No key is stored anywhere; only a version tag in this repository can publish, after the whole suite has passed | `.github/workflows/release.yml` |

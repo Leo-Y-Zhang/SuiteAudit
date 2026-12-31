@@ -1463,3 +1463,134 @@ def test_x():
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestDoctests(unittest.TestCase):
+    """CPython's own suite: 104 functions whose docstring is the test were
+    reported as tests that always pass. doctest runs every one of them."""
+
+    BODY = ('def test_parser():\n    """\n    >>> parse("1")\n    1\n    """\n')
+
+    def test_a_doctest_in_a_file_that_uses_doctest_is_left_alone(self):
+        for use in ("import doctest\n", "from doctest import DocTestSuite\n",
+                    "import doctest as d\n", "from test.support import doctest\n"):
+            self.assertEqual(rules(use + self.BODY), [], use)
+
+    def test_without_doctest_in_the_file_it_is_a_note_not_a_failure(self):
+        findings, _ = analyse_source(self.BODY, "t.py")
+        self.assertEqual([(f.rule, f.severity) for f in findings],
+                         [("empty-test", "low")])
+        self.assertIn("doctest", findings[0].detail)
+
+    def test_a_docstring_without_an_example_still_always_passes(self):
+        for doc in ('"""Parses."""', '"""Prints >>> before a line."""',
+                    '"""\n    >>>\n    """', 'b">>> parse(1)"'):
+            findings, _ = analyse_source(
+                f"import doctest\ndef test_parser():\n    {doc}\n", "t.py")
+            self.assertEqual([(f.rule, f.severity) for f in findings],
+                             [("empty-test", "high")], doc)
+
+
+class TestAssertingHelpers(unittest.TestCase):
+    """`no-assertion` says "asserts nothing". A test that hands its assertions
+    to a helper in the same file asserts plenty."""
+
+    def test_a_function_in_the_same_file(self):
+        self.assertEqual(rules(
+            "def check(x):\n    assert x > 0\n"
+            "def test_x():\n    check(compute())\n"), [])
+
+    def test_a_helper_reached_through_other_helpers(self):
+        self.assertEqual(rules(
+            "def a(x):\n    b(x)\ndef b(x):\n    a(x)\n    c(x)\n"
+            "def c(x):\n    raise AssertionError\n"
+            "def test_x():\n    a(compute())\n"), [])
+
+    def test_a_method_of_the_class_or_of_a_base_in_the_file(self):
+        base = "class Base:\n    def check(self, x):\n        assert x\n"
+        for call in ("self.check(1)", "super().check(1)", "Base.check(self, 1)",
+                     "run_in_thread(self.check)"):
+            self.assertEqual(rules(
+                base + f"class TestX(Base):\n    def test_x(self):\n        {call}\n"),
+                [], call)
+
+    def test_a_mixin_whose_helper_lives_in_the_class_that_uses_it(self):
+        self.assertEqual(rules(
+            "class TestMixin:\n    def test_x(self):\n        self.check(1)\n"
+            "class TestReal(TestMixin):\n"
+            "    def check(self, x):\n        assert x\n"), [])
+
+    def test_classes_that_are_each_others_base_do_not_hang_the_run(self):
+        self.assertEqual(rules(
+            "class TestA(TestB):\n    def test_x(self):\n        self.check(1)\n"
+            "class TestB(TestA):\n    pass\n"), ["no-assertion"])
+
+    def test_a_helper_calls_the_method_of_its_own_class(self):
+        self.assertEqual(rules(
+            "class Other:\n    def inner(self):\n        assert f()\n"
+            "class TestX:\n    def inner(self):\n        return f()\n"
+            "    def check(self):\n        self.inner()\n"
+            "    def test_x(self):\n        self.check()\n"), ["no-assertion"])
+
+    def test_the_nearest_definition_decides(self):
+        self.assertEqual(rules(
+            "class Base:\n    def check(self, x):\n        assert x\n"
+            "class Mid(Base):\n    def check(self, x):\n        return x\n"
+            "class TestX(Mid):\n    def test_x(self):\n        self.check(1)\n"),
+            ["no-assertion"])
+
+    def test_a_test_that_only_calls_itself_asserts_nothing(self):
+        self.assertEqual(rules("def test_x():\n    test_x()\n"), ["no-assertion"])
+
+    def test_a_helper_that_asserts_nothing_does_not_count(self):
+        self.assertEqual(rules(
+            "def check(x):\n    return x\n"
+            "def test_x():\n    check(compute())\n"), ["no-assertion"])
+        # the class has its own `check`; the one next door is not called
+        self.assertEqual(rules(
+            "class Other:\n    def check(self, x):\n        assert x\n"
+            "class TestX:\n    def check(self, x):\n        return x\n"
+            "    def test_x(self):\n        self.check(1)\n"), ["no-assertion"])
+
+    def test_a_name_the_test_binds_itself_is_not_the_helper(self):
+        helper = "def check(x):\n    assert x\n"
+        for test in ("def test_x(check):\n    check(1)\n",
+                     "def test_x():\n    check = build()\n    check(1)\n"):
+            self.assertEqual(rules(helper + test), ["no-assertion"], test)
+
+    def test_a_method_of_another_object_is_not_the_helper(self):
+        self.assertEqual(rules(
+            "class TestX:\n    def check(self):\n        assert 1 == f()\n"
+            "    def test_x(self):\n        app.check()\n"), ["no-assertion"])
+
+    def test_an_assertion_under_a_short_name(self):
+        for body in ("eq = self.assertEqual\n        eq(f(), 1)",
+                     "for x in f(): run(self.assertTrue, x)"):
+            self.assertEqual(rules(
+                f"class TestX:\n    def test_x(self):\n        {body}\n"), [], body)
+
+    def test_the_line_matchers_pytest_gives_to_plugin_authors(self):
+        for name in ("fnmatch_lines", "fnmatch_lines_random", "re_match_lines",
+                     "re_match_lines_random", "no_fnmatch_line", "no_re_match_line"):
+            self.assertEqual(rules(
+                "def test_x(pytester):\n"
+                f"    pytester.runpytest().stdout.{name}(['*1 passed*'])\n"), [], name)
+
+    def test_a_test_that_runs_the_one_it_replaces(self):
+        test = ("class TestX(base.Checks):\n    def test_x(self, data):\n"
+                "        super().test_x(data)\n")
+        self.assertEqual(rules(test), [])
+        self.assertEqual(rules(test + test.replace("TestX", "TestY")), [])
+        # the replaced test is in the file and can be read: it asserts nothing
+        self.assertEqual(rules(
+            "class Checks:\n    def test_x(self, data):\n        run(data)\n"
+            + test.replace("base.Checks", "Checks")), ["no-assertion"])
+        self.assertEqual(rules(test.replace("super().test_x", "super().setUp")),
+                         ["no-assertion"])
+
+    def test_a_dead_assertion_beside_a_helper_does_not_fail_the_gate(self):
+        findings, _ = analyse_source(
+            "def check(x):\n    assert x > 0\n"
+            "def test_x():\n    check(compute())\n    assert True\n", "t.py")
+        self.assertEqual([(f.rule, f.severity) for f in findings],
+                         [("tautology", "low")])
