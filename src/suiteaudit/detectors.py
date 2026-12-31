@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import functools
 import io
 import operator
 import re
@@ -79,6 +80,13 @@ MOCK_SELF_ASSERTIONS = frozenset({
     "assert_called_once_with", "assert_any_call", "assert_has_calls",
     "assert_not_called", "assert_awaited", "assert_awaited_once",
     "assert_awaited_with", "assert_awaited_once_with",
+})
+
+# pytest's own assertions about what a run printed:
+# `result.stdout.fnmatch_lines(["*1 passed*"])`.
+LINE_MATCHERS = frozenset({
+    "fnmatch_lines", "fnmatch_lines_random", "no_fnmatch_line",
+    "re_match_lines", "re_match_lines_random", "no_re_match_line",
 })
 
 # Builtins that cannot be the system under test. Calling one of these in a
@@ -158,6 +166,7 @@ class TestFunction:
     file: str
     class_name: str | None = None
     mocks: MockContext = DEFAULT_MOCK_CONTEXT
+    helpers: Helpers | None = None
 
     @property
     def qualified(self) -> str:
@@ -277,6 +286,116 @@ def mock_context(tree: ast.AST) -> MockContext:
     return MockContext(frozenset(roots), frozenset(factories), frozenset(elsewhere))
 
 
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+# How many functions are read to find the one that asserts for a test.
+_FOLLOWED = 50
+
+
+class Helpers:
+    """The functions of one file and the methods of its classes, to name the one
+    that holds the assertion a test does not make itself.
+
+    It names a place to read and proves nothing. Whether an assertion in a helper
+    runs, and can fail, depends on every line around it, on what the helper is
+    handed and on who else binds its name. The first two versions of this rule
+    worked that out from the syntax tree and called the test honest. Each let
+    through dozens of tests that cannot fail, so the finding stays.
+    """
+
+    def __init__(self, tree: ast.Module) -> None:
+        self._tree = tree
+        self._holds: dict[_Function, bool] = {}
+        self._called: dict[_Function, list[tuple[str, str]]] = {}
+
+    @functools.cached_property
+    def _classes(self) -> dict[str | None, tuple[list[str], dict[str, _Function]]]:
+        """Bases and methods by the name of the class, `TestOuter.TestInner` for a
+        nested one as in `TestFunction.class_name`; None holds the functions. A name
+        that is used twice means the class at the top of the file, the last of them.
+        Only when a test asserts nothing itself is the file searched."""
+        def functions(node: ast.Module | ast.ClassDef) -> dict[str, _Function]:
+            return {f.name: f for f in node.body if isinstance(f, _FUNCTIONS)}
+
+        def entry(node: ast.ClassDef) -> tuple[list[str], dict[str, _Function]]:
+            # `checks.Base` is a class of another file, whatever this one calls Base
+            return [d[0] for d in map(_dotted, node.bases) if len(d) == 1], functions(node)
+
+        found: dict[str | None, tuple[list[str], dict[str, _Function]]] = {
+            None: ([], functions(self._tree))}
+        named = [(n.name, n) for n in self._tree.body if isinstance(n, ast.ClassDef)]
+        for name, node in named:  # grows by the classes inside
+            found[name] = entry(node)
+            named.extend((f"{name}.{n.name}", n) for n in node.body if isinstance(n, ast.ClassDef))
+        for n in ast.walk(self._tree):  # a base may be under an `if`, or in another class
+            if isinstance(n, ast.ClassDef):
+                found.setdefault(n.name, entry(n))
+        return found
+
+    @functools.cached_property
+    def _names(self) -> set[str]:
+        return {name for _, functions in self._classes.values() for name in functions}
+
+    def _calls_of(self, fn: _Function) -> list[tuple[str, str]]:
+        """What `fn` calls that could be in this file, each once: ("", name) for a
+        function, ("self", name) and ("super", name) for a method. Kept, because the
+        next test may lead to the same helper, and a helper can be long."""
+        if fn not in self._called:
+            found: dict[tuple[str, str], None] = {}
+            for func in (call.func for call in _calls(fn)):
+                if _attr_name(func) not in self._names:
+                    continue
+                if isinstance(func, ast.Name):
+                    found["", func.id] = None
+                elif isinstance(func, ast.Attribute):
+                    receiver = _dotted(func.value)
+                    if receiver in (["self"], ["cls"], ["super"]):
+                        found["super" if receiver == ["super"] else "self", func.attr] = None
+            self._called[fn] = list(found)
+        return self._called[fn]
+
+    def _find(self, receiver: str, name: str, cls: str | None) -> _Function | None:
+        """The function of this file that a call in a method of `cls` means."""
+        if not receiver:
+            return self._classes[None][1].get(name)
+        if cls is None:
+            return None
+        todo: list[str | None] = [cls] if receiver == "self" else list(self._classes.get(cls, ((), {}))[0])
+        for c in todo:  # grows by the bases while it is read
+            bases, methods = self._classes.get(c, ((), {}))
+            if name in methods:
+                return methods[name]
+            todo.extend(b for b in bases if b not in todo)
+        return None
+
+    def _holds_assertion(self, helper: _Function) -> bool:
+        if helper not in self._holds:
+            try:
+                asserted = _assertion_nodes(helper)
+                dead = detect_tautology(TestFunction(helper.name, helper, ""))
+                self._holds[helper] = len(asserted) > len(dead)
+            except (RecursionError, ValueError):
+                # It cannot be read, so there is no reason to name it, and it must not
+                # take the tests that call it with it.
+                self._holds[helper] = False
+        return self._holds[helper]
+
+    def asserting(self, test: TestFunction) -> tuple[_Function, bool] | None:
+        """The nearest function of this file that holds an assertion and that `test`
+        calls, and whether it calls it itself or through another one."""
+        todo: list[_Function] = [test.node]
+        for fn in todo:  # grows by the functions they call
+            for receiver, name in self._calls_of(fn):
+                # `self` is an object of the test's class, in a method of a base as well.
+                helper = self._find(receiver, name, test.class_name)
+                if helper is None or helper in todo or len(todo) > _FOLLOWED:
+                    continue
+                if self._holds_assertion(helper):
+                    return helper, fn is test.node
+                todo.append(helper)
+        return None
+
+
 def collect_tests(tree: ast.AST, path: str) -> list[TestFunction]:
     ctx = mock_context(tree)
     module_classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
@@ -286,6 +405,9 @@ def collect_tests(tree: ast.AST, path: str) -> list[TestFunction]:
             out.append(TestFunction(node.name, node, path, mocks=ctx))
         elif isinstance(node, ast.ClassDef) and _is_test_class(node, module_classes):
             _collect_class(node, node.name, path, ctx, out)
+    helpers = Helpers(tree)
+    for test in out:
+        test.helpers = helpers
     return out
 
 
@@ -735,12 +857,17 @@ def _is_skip(stmt: ast.stmt) -> bool:
 # ---------------------------------------------------------------- detectors
 
 def detect_no_assertion(test: TestFunction) -> list[Finding]:
-    """A test that asserts nothing.
+    """A test in which no assertion is found.
 
     Only reports when the body does something, since an empty or `pass` body is
     caught by the stronger rule below. A test that merely calls the system is
     still a smoke test -- it fails if the call raises -- so this is medium, not
     high, and says so.
+
+    When the test calls a function of the same file that holds an assertion, or one
+    of pytest's line matchers, the finding names it and is a low note: `check(got)`
+    may well be the assertion, and the reader sees with one look what the tool
+    cannot prove, see `Helpers`.
     """
     fn = test.node
     if _assertion_nodes(fn):
@@ -752,10 +879,29 @@ def detect_no_assertion(test: TestFunction) -> list[Finding]:
         # A test that does nothing but skip reports as skipped (or xfailed),
         # never as passed, which is what `explain empty-test` recommends.
         return []
+    found = test.helpers.asserting(test) if test.helpers else None
+    if found:
+        helper, itself = found
+        return [Finding(
+            rule="no-assertion", severity="low", test=test.qualified,
+            file=test.file, line=fn.lineno,
+            detail=f"asserts nothing itself; {helper.name}() in line {helper.lineno} holds an "
+                   "assertion, and only reading it shows whether that one can fail",
+            evidence=f"{'calls' if itself else 'leads to'} {helper.name}(), line {helper.lineno}")]
+    matcher = next((c for c in _calls(fn) if _attr_name(c.func) in LINE_MATCHERS), None)
+    if matcher:
+        name = _attr_name(matcher.func)
+        return [Finding(
+            rule="no-assertion", severity="low", test=test.qualified,
+            file=test.file, line=fn.lineno,
+            detail=f"asserts nothing itself; {name}() in line {matcher.lineno} is pytest's check of "
+                   "what a run printed, and only reading it shows whether it can fail",
+            evidence=f"calls {name}(), line {matcher.lineno}")]
     return [Finding(
         rule="no-assertion", severity="medium", test=test.qualified,
         file=test.file, line=fn.lineno,
-        detail="runs code but asserts nothing; it can only fail by raising",
+        detail="no assertion found here or in a function of this file that it calls; "
+               "unless code from another file asserts for it, it can only fail by raising",
         evidence=f"{len(body)} statement(s), 0 assertions")]
 
 
@@ -784,19 +930,30 @@ def detect_empty_test(test: TestFunction) -> list[Finding]:
             file=test.file, line=fn.lineno,
             detail="body is empty, but a decorator the tool does not know may "
                    "run the test around it",
-            evidence=f"decorated by @{ast.unparse(unknown[0])[:70]}")]
+            evidence=f"decorated by @{_shown(unknown[0], 70)}")]
     return [Finding(
         rule="empty-test", severity="high", test=test.qualified,
         file=test.file, line=fn.lineno,
-        detail="body is empty or only a docstring; this test always passes",
+        detail="body is empty or only a docstring; this test always passes" + (
+            "; its examples run only where something hands them to doctest, and pytest "
+            "does not unless it is told to" if ">>>" in (ast.get_docstring(fn) or "") else ""),
         evidence="no executable statements")]
+
+
+def _shown(node: ast.AST, width: int) -> str:
+    """The code of `node`, cut to `width`. Python refuses to print a number of more
+    than 4,300 digits; a line that holds one must not hide the rest of its file."""
+    try:
+        return ast.unparse(node)[:width]
+    except ValueError:
+        return "an expression with a number too long to print"
 
 
 def _tautology(test: TestFunction, node: ast.AST, detail: str,
                evidence: ast.AST) -> Finding:
     return Finding(rule="tautology", severity="high", test=test.qualified,
                    file=test.file, line=node.lineno, detail=detail,
-                   evidence=ast.unparse(evidence)[:80])
+                   evidence=_shown(evidence, 80))
 
 
 def detect_tautology(test: TestFunction) -> list[Finding]:

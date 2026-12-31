@@ -1,6 +1,7 @@
 """One release, one number: the package, the action's default, and the pins in the README,
 the release guide and the pre-commit hook. A link in the README works on PyPI as well.
-And every action of somebody else is taken at a fixed commit, not at a tag."""
+Every action of somebody else is taken at a fixed commit, not at a tag. And every
+measurement in the README belongs to a script that repeats it."""
 import re
 import tomllib
 import unittest
@@ -36,6 +37,16 @@ class Pins(unittest.TestCase):
         self.assertIn("action.yml", {name for name, _ in uses})
         loose = [u for u in uses if not re.fullmatch(r"\./.*|[^@]+@[0-9a-f]{40}", u[1])]
         self.assertEqual(loose, [])
+
+    def test_every_measurement_belongs_to_a_script_that_repeats_it(self):
+        readme = read("README.md")
+        sections = {s.split("\n")[0]: s for s in readme.split("\n## ") if "| commit |" in s}
+        self.assertEqual(len(sections), 3)
+        for title, text in sections.items():
+            self.assertIn("python tools/case_study.py", text, title)
+        rows = re.findall(r"^\| ([\w-]+/[\w-]+).*? \| `(\w{7})` \|", readme, re.M)
+        pinned = re.findall(r'\("([\w-]+/[\w-]+)", "(\w{7})', read("tools/case_study.py"))
+        self.assertEqual(rows, pinned)
 
 
 if __name__ == "__main__":

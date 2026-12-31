@@ -51,7 +51,10 @@ RULE_HELP = {
         "A test that exists only so that a fixture, a setUpClass or a "
         "decorator runs: say so with `# suiteaudit: ignore[empty-test]`. A "
         "deliberate placeholder is better marked skipped, so that it reports "
-        "as skipped rather than as passing.",
+        "as skipped rather than as passing. A docstring with `>>>` examples is a "
+        "test where something hands it to doctest: `load_tests` under unittest, "
+        "or `pytest --doctest-modules`. Plain pytest passes it unread, so it is "
+        "reported.",
     ),
     "tautology": (
         "The assertion's truth is fixed by the language before the code under "
@@ -79,12 +82,18 @@ RULE_HELP = {
         "actually called. If the rule fires, nothing was.",
     ),
     "no-assertion": (
-        "The test runs code but asserts nothing.",
-        "It can only fail by raising, so it catches crashes and nothing else. "
+        "The test runs code, and no assertion is found in it. When it calls a "
+        "function of the same file that holds one, or one of pytest's line "
+        "matchers, the finding is a low note that names it and its line.",
+        "Unless code from another file asserts for it, it can only fail by "
+        "raising, so it catches crashes and nothing else. "
         "That is worth something, which is why this is a warning and not a "
         "failure.",
-        "Deliberate smoke tests, and tests whose whole purpose is that a call "
-        "does not raise. Both are defensible; say so in the test name, or "
+        "A test whose helper makes the assertion. The tool names a helper of the "
+        "same file and does not judge it: read there whether the assertion runs "
+        "and can fail. A helper from another file it does not see. Deliberate "
+        "smoke tests, and tests whose whole purpose is that a call does not "
+        "raise. All are defensible; say so in the test name, or "
         "mark the test `# suiteaudit: ignore[no-assertion]`.",
     ),
 }

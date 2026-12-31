@@ -77,6 +77,20 @@ class TestExitCodes(unittest.TestCase):
             self.assertEqual(run(["check", d])[0], 0)
             self.assertEqual(run(["check", d, "--fail-on", "any"])[0], 1)
 
+    def test_a_helper_does_not_open_the_gate(self):
+        """The two tests a review got past the gate: a noun that begins with `assert`,
+        and a helper whose only assertion is `assert True`. The third calls a helper
+        that asserts, which is no proof that this assertion can fail."""
+        for source in ("def test_x():\n    assertion = build()\n    post(assertion)\n    assert True\n",
+                       "def check(x):\n    assert True\ndef test_x():\n    check(post())\n    assert True\n",
+                       "def check(x):\n    assert x\ndef test_x():\n    check(True)\n    assert True\n"):
+            with tempfile.TemporaryDirectory() as d:
+                write(d, "test_x.py", source)
+                self.assertEqual(run(["check", d])[0], 1, source)
+                write(d, "test_x.py", source.removesuffix("    assert True\n"))
+                self.assertEqual(run(["check", d])[0], 0, source)
+                self.assertEqual(run(["check", d, "--fail-on", "any"])[0], 1, source)
+
     def test_fail_on_never_exits_0_even_on_no_data(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(run(["check", d, "--fail-on", "never"])[0], 0)

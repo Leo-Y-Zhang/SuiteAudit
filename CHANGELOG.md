@@ -6,6 +6,27 @@ All notable changes to SuiteAudit are recorded here. The format follows
 
 ## [Unreleased]
 
+Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
+
+### Changed
+
+- `no-assertion` said "asserts nothing" about tests that leave it to a helper. When
+  the test calls a function of the same file that holds an assertion, the finding
+  is now a low note that names the function and its line. It does not go away, and
+  a dead `assert True` beside such a helper still fails the run: whether the
+  assertion in the helper runs and can fail, the tool does not judge.
+- The same low note names one of pytest's line matchers
+  (`result.stdout.fnmatch_lines([...])`), which assert what a run printed.
+- An `empty-test` finding on a docstring with `>>>` examples says that they run only
+  where something hands them to doctest, which plain pytest does not do.
+- A test that holds a number of more than 4,300 digits took the findings of its whole
+  file away, because Python refuses to print one, and the run could pass. The number
+  is no longer printed and the findings stay.
+- The text of a `no-assertion` finding says that code from another file, which the
+  tool does not read, may assert.
+- `tools/case_study.py` measures CPython and pandas as well, and prints the medium
+  findings in a column of their own.
+
 ## [0.1.2] - 2026-12-25
 
 ### Fixed

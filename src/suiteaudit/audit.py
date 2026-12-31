@@ -72,8 +72,9 @@ class AuditResult:
         reasons = []
         if self.findings:
             reasons.append(f"{self.n_failing_tests} test(s) carry a finding "
-                           f"below high severity: they assert nothing, or "
-                           f"carry a dead assertion beside real ones")
+                           f"below high severity: they assert nothing, "
+                           f"leave it to a helper, or carry a dead assertion "
+                           f"beside real ones")
         if self.unparsed:
             reasons.append(f"{len(self.unparsed)} file(s) could not be parsed "
                            f"or read in full")
