@@ -83,9 +83,9 @@ def measure(suites, tmp: str) -> list[tuple]:
             by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
         label = repo + (" (excluding " + ", ".join(exclude) + ")" if exclude else "")
         rows.append((label, sha[:7], data["tests_found"], len(data["findings"]),
-                     by_sev["high"], by_sev["low"], data["verdict"]))
+                     by_sev["high"], by_sev["medium"], by_sev["low"], data["verdict"]))
         for f in data["findings"]:
-            if f["severity"] != "medium":
+            if f["severity"] == "high" or f["severity"] == "low" and f["rule"] != "no-assertion":
                 print(f"  {repo} {f['severity']:<4} {f['rule']:<11} "
                       f"{f['file']}:{f['line']}  {f['evidence'][:60]}",
                       file=sys.stderr)
@@ -93,10 +93,11 @@ def measure(suites, tmp: str) -> list[tuple]:
 
 
 def print_table(rows) -> None:
-    print("| suite | commit | tests | findings | high | low | verdict |")
-    print("|---|---|---|---|---|---|---|")
-    for label, sha, n, total, high, low, verdict in rows:
-        print(f"| {label} | `{sha}` | {n} | {total} | {high} | {low} | {verdict} |")
+    print("| suite | commit | tests | findings | high | medium | low | verdict |")
+    print("|---|---|---|---|---|---|---|---|")
+    for label, *row in rows:
+        row[0] = f"`{row[0]}`"
+        print(" | ".join(["| " + label, *map(str, row)]) + " |")
 
 
 def main(argv: list[str]) -> int:

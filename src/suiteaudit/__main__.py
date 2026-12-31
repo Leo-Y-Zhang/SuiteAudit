@@ -44,17 +44,19 @@ RULE_HELP = {
     "empty-test": (
         "The test body is empty, or contains only a docstring. Reported at "
         "low severity instead of high when a decorator the tool does not know "
-        "wraps it, since that decorator may run the real test, or when the "
-        "docstring holds a `>>>` example that doctest would run and the file "
-        "never imports doctest. "
-        "Not at all in a file that imports doctest, nor under "
-        "`@pytest.mark.skip` or `@unittest.skip(...)`.",
+        "wraps it, since that decorator may run the real test, and not at all "
+        "under `@pytest.mark.skip` or `@unittest.skip(...)`. A docstring with "
+        "`>>>` examples is a test when the file has doctest run it, with "
+        "`tests.addTests(doctest.DocTestSuite())` in `load_tests`, and an "
+        "example uses something from outside the docstring.",
         "It always passes, in every version of the code, forever. It is a "
         "placeholder that reads as coverage.",
         "A test that exists only so that a fixture, a setUpClass or a "
         "decorator runs: say so with `# suiteaudit: ignore[empty-test]`. A "
         "deliberate placeholder is better marked skipped, so that it reports "
-        "as skipped rather than as passing.",
+        "as skipped rather than as passing. Doctests that something outside the "
+        "file runs, such as `pytest --doctest-modules`: the tool reads one file "
+        "at a time.",
     ),
     "tautology": (
         "The assertion's truth is fixed by the language before the code under "
@@ -82,16 +84,18 @@ RULE_HELP = {
         "actually called. If the rule fires, nothing was.",
     ),
     "no-assertion": (
-        "The test runs code, and no assertion is found in it or in a helper of "
-        "the same file. A helper counts when the test calls it and an assertion "
-        "that can fail runs in it.",
+        "The test runs code, and no assertion is found in it. When it calls a "
+        "function of the same file that holds one, the finding is a low note "
+        "that names the function and its line.",
         "Unless code from another file asserts for it, it can only fail by "
         "raising, so it catches crashes and nothing else. "
         "That is worth something, which is why this is a warning and not a "
         "failure.",
-        "A test whose helper is imported from another file: the tool reads "
-        "one file at a time. Deliberate smoke tests, and tests whose whole purpose is that a call "
-        "does not raise. All are defensible; say so in the test name, or "
+        "A test whose helper makes the assertion. The tool names a helper of the "
+        "same file and does not judge it: read there whether the assertion runs "
+        "and can fail. A helper from another file it does not see. Deliberate "
+        "smoke tests, and tests whose whole purpose is that a call does not "
+        "raise. All are defensible; say so in the test name, or "
         "mark the test `# suiteaudit: ignore[no-assertion]`.",
     ),
 }

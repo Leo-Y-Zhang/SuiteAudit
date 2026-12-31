@@ -1462,35 +1462,58 @@ def test_x():
         self.assertEqual([(f.rule, f.severity) for f in findings], [("tautology", "low")])
 
 
+def judged(source: str, path: str = "t.py") -> list[tuple[str, str]]:
+    return [(f.rule, f.severity) for f in analyse_source(source, path)[0]]
+
+
+def block(lines: str, indent: int) -> str:
+    return "".join(f"{' ' * indent}{line}\n" for line in lines.splitlines())
+
+
+EMPTY = [("empty-test", "high")]
+SMOKE = [("no-assertion", "medium")]
+NOTE = [("no-assertion", "low")]
+CHECK = "def check(x):\n    assert x\n"
+
+
 class TestDoctests(unittest.TestCase):
     """CPython's own suite: 104 functions whose docstring is the test were
     reported as tests that always pass. doctest runs every one of them."""
 
-    BODY = ('def test_parser():\n    """\n    >>> parse("1")\n    1\n    """\n')
+    RUNS = "def load_tests(loader, tests, pattern):\n    tests.addTests(doctest.DocTestSuite())\n    return tests\n"
+    BODY = 'def test_parser():\n    """\n    >>> parse("1")\n    1\n    """\n'
 
-    def test_a_doctest_in_a_file_that_uses_doctest_is_left_alone(self):
-        for use in ("import doctest\n", "from doctest import DocTestSuite\n",
-                    "import doctest as d\n", "from test.support import doctest\n"):
-            self.assertEqual(rules(use + self.BODY), [], use)
+    def test_a_doctest_that_the_file_has_run_is_left_alone(self):
+        for call in ("addTests(doctest.DocTestSuite())", "addTest(DocTestSuite())",
+                     "addTests(doctest.DocTestSuite(__name__))", "addTest(DocTestSuite(module=__name__))",
+                     "addTest(doctest.DocTestSuite(test_parser, setUp=begin))"):
+            setup = f"def load_tests(loader, tests, pattern):\n    tests.{call}\n    return tests\n"
+            self.assertEqual(judged(setup + self.BODY, "tests/test_parser.py"), [], call)
+        method = "class TestX:\n" + block(self.BODY, 4)
+        self.assertEqual(judged(method + self.RUNS), [])
 
-    def test_without_doctest_in_the_file_it_is_a_note_not_a_failure(self):
+    def test_a_file_that_does_not_run_its_doctests(self):
+        """That doctest is imported, or named in a comment, runs nothing."""
+        run = "tests.addTests(doctest.DocTestSuite())"
+        for setup in ("", "import doctest\n", "# import doctest\n", "from doctest import DocTestSuite\n",
+                      f"def unused(tests):\n    {run}\n", "doctest.DocTestSuite()\n",
+                      "def load_tests(loader, tests, pattern):\n    doctest.DocTestSuite()\n    return tests\n",
+                      f"def load_tests(loader, tests, pattern):\n    return tests\n    {run}\n",
+                      f"def load_tests(loader, tests, pattern):\n    if False:\n        {run}\n    return tests\n",
+                      self.RUNS + "def load_tests(loader, tests, pattern):\n    return tests\n",
+                      self.RUNS + "load_tests = None\n", "async " + self.RUNS, self.RUNS + "del load_tests\n",
+                      self.RUNS.replace("return tests", "return loader.loadTestsFromName('app')"),
+                      self.RUNS.replace("return tests", "return other"), self.RUNS.replace("tests.add", "log.add"),
+                      self.RUNS.replace("Suite()", "Suite(optionflags=doctest.SKIP)"),
+                      self.RUNS.replace("Suite()", "Suite(parser)"),
+                      self.RUNS.replace("Suite()", "Suite(module=parser)"),
+                      self.RUNS.replace("Suite()", "Suite('parser')")):
+            self.assertEqual(judged(setup + self.BODY), EMPTY, setup)
         findings, _ = analyse_source(self.BODY, "t.py")
-        self.assertEqual([(f.rule, f.severity) for f in findings],
-                         [("empty-test", "low")])
-        self.assertIn("doctest", findings[0].detail)
+        self.assertIn("nothing in this file runs its examples", findings[0].detail)
 
-    def test_a_docstring_without_an_example_still_always_passes(self):
-        for doc in ('"""Parses."""', '"""Prints >>> before a line."""',
-                    '"""\n    >>>\n    """', 'b">>> parse(1)"'):
-            findings, _ = analyse_source(
-                f"import doctest\ndef test_parser():\n    {doc}\n", "t.py")
-            self.assertEqual([(f.rule, f.severity) for f in findings],
-                             [("empty-test", "high")], doc)
-
-    def test_a_docstring_that_doctest_refuses_to_read(self):
-        """It raises ValueError for `>>>run()`, and nothing is run."""
-        self.assertEqual(rules("import doctest\ndef test_x():\n    '''\n    >>>run()\n    '''\n"),
-                         ["empty-test"])
+    def test_a_decorator_the_tool_does_not_know_keeps_its_note(self):
+        self.assertEqual(judged(self.RUNS + "@quiet\n" + self.BODY), [("empty-test", "low")])
 
     def test_only_an_example_that_doctest_runs_counts(self):
         """`>>> # TODO` is no example, and one marked `+SKIP` is not run. doctest
@@ -1499,6 +1522,7 @@ class TestDoctests(unittest.TestCase):
                             ((">>>   # TODO", "1"), False),
                             ((">>> # TODO", ">>> # and this", ">>>"), False),
                             (("Prints >>> run()",), False),
+                            (("Prints a line.",), False),
                             ((">>> run()  # doctest: +SKIP", "1"), False),
                             ((">>> run()  #doctest: +ELLIPSIS, +SKIP",), False),
                             ((">>> (1,", "...  run())  # doctest: +SKIP"), False),
@@ -1511,309 +1535,221 @@ class TestDoctests(unittest.TestCase):
                             ((">>> # the usual case", "... run()", "1"), True),
                             ((">>>", "... run()"), True),
                             ((">>> # one", "...", "... # two", "... run()"), True)):
-            doc = "".join(f"    {line}\n" for line in lines)
+            doc = block("\n".join(lines), 4)
             ran = []
             examples = doctest.DocTestParser().get_doctest(
                 doc, {"run": lambda *args, ran=ran: ran.append(args)}, "x", None, None)
             doctest.DocTestRunner().run(examples, out=lambda text: None)
             self.assertEqual(bool(ran), runs, lines)
-            self.assertEqual(
-                rules(f"import doctest\ndef test_x():\n    r'''\n{doc}    '''\n"),
-                [] if runs else ["empty-test"], lines)
+            self.assertEqual(judged(f"{self.RUNS}def test_x():\n    r'''\n{doc}    '''\n"),
+                             [] if runs else EMPTY, lines)
+
+    def test_an_example_that_uses_nothing_but_itself_cannot_fail(self):
+        """`>>> pass` is a docstring's `assert True`."""
+        for lines in (">>> pass", ">>> 1\n1", ">>> 'todo'\n'todo'", ">>> assert True", ">>> x = 1\n>>> x\n1",
+                      ">>> print('done')\ndone", ">>> def f(a):\n...     return a\n>>> f(1)\n1",
+                      ">>> class A:\n...     pass\n>>> a = A()", ">>> [x for x in range(2)]\n[0, 1]",
+                      ">>> import app", ">>> to do", ">>>run()",
+                      # what would fail never runs, or its failure is caught
+                      ">>> def f():\n...     run()", ">>> f = lambda: run()", ">>> def f():\n...     run()\n>>> f()",
+                      ">>> class A:\n...     def go(self):\n...         run()", ">>> todo = (run() for _ in 'ab')",
+                      ">>> try:\n...     run()\n... except Exception:\n...     pass",
+                      ">>> with contextlib.suppress(Exception):\n...     run()",
+                      ">>> if False:\n...     run()", ">>> while 0:\n...     run()", ">>> for _ in ():\n...     run()",
+                      ">>> False and run()\nFalse", ">>> run() if False else 1\n1", ">>> 1 > 2 > run()\nFalse", ">>> [run() for _ in []]\n[]",
+                      ">>> match 1:\n...     case 2:\n...         run()"):
+            source = f"{self.RUNS}def test_x():\n    '''\n{block(lines, 4)}    '''\n"
+            self.assertEqual(judged(source), EMPTY, lines)
+        for lines in (">>> x = run()\n>>> x\n1", ">>> import app\n>>> app.run()\n1",
+                      ">>> with run() as r:\n...     r.go()", ">>> for x in run():\n...     print(x)",
+                      ">>> [x for x in run()]\n[1]", ">>> run() == 1 and True\nTrue", ">>> not run(1)[0].x\nTrue"):
+            source = f"{self.RUNS}def test_x():\n    '''\n{block(lines, 4)}    '''\n"
+            self.assertEqual(judged(source), [], lines)
+
+    def test_an_example_too_deep_to_read_hides_nothing_else(self):
+        for example in ("-" * 20000 + "1", "(" * 5000 + "1" + ")" * 5000, "1" + " + 1" * 5000):
+            doc = f"'''\n    >>> run({example})\n    '''"
+            source = f"{self.RUNS}def test_x():\n    {doc}\ndef test_y():\n    pass\n"
+            findings, _ = analyse_source(source, "t.py")
+            self.assertIn(("test_y", "high"), [(f.test, f.severity) for f in findings], example[:9])
 
 
-class TestAssertingHelpers(unittest.TestCase):
-    """`no-assertion` says "asserts nothing". A test that hands its assertions
-    to a helper in the same file asserts plenty."""
+class TestLineMatchers(unittest.TestCase):
+    """`result.stdout.fnmatch_lines([...])` is how a pytest plugin's tests assert:
+    427 of the 499 findings in pytest's own suite."""
 
-    def test_a_function_in_the_same_file(self):
-        self.assertEqual(rules(
-            "def check(x):\n    assert x > 0\n"
-            "def test_x():\n    check(compute())\n"), [])
+    def matched(self, body, args="self, pytester", setup=""):
+        return judged(f"{setup}class TestX:\n    def test_x({args}):\n{block(body, 8)}")
 
-    def test_a_helper_reached_through_other_helpers(self):
-        self.assertEqual(rules(
-            "def a(x):\n    b(x)\ndef b(x):\n    a(x)\n    c(x)\n"
-            "def c(x):\n    raise AssertionError\n"
-            "def test_x():\n    a(compute())\n"), [])
-
-    def test_a_method_of_the_class_or_of_a_base_in_the_file(self):
-        base = "class Base:\n    def check(self, x):\n        assert x\n"
-        for call in ("self.check(1)", "super().check(1)", "Base.check(self, 1)",
-                     "self.addCleanup(self.check, 1)"):
-            self.assertEqual(rules(
-                base + f"class TestX(Base):\n    def test_x(self):\n        {call}\n"),
-                [], call)
-
-    def test_a_mixin_whose_helper_lives_in_the_class_that_uses_it(self):
-        self.assertEqual(rules(
-            "class TestMixin:\n    def test_x(self):\n        self.check(1)\n"
-            "class TestReal(TestMixin):\n"
-            "    def check(self, x):\n        assert x\n"), [])
-
-    def test_classes_that_are_each_others_base_do_not_hang_the_run(self):
-        self.assertEqual(rules(
-            "class TestA(TestB):\n    def test_x(self):\n        self.check(1)\n"
-            "class TestB(TestA):\n    pass\n"), ["no-assertion"])
-
-    def test_a_helper_calls_the_method_of_its_own_class(self):
-        self.assertEqual(rules(
-            "class Other:\n    def inner(self):\n        assert f()\n"
-            "class TestX:\n    def inner(self):\n        return f()\n"
-            "    def check(self):\n        self.inner()\n"
-            "    def test_x(self):\n        self.check()\n"), ["no-assertion"])
-
-    def test_the_nearest_definition_decides(self):
-        self.assertEqual(rules(
-            "class Base:\n    def check(self, x):\n        assert x\n"
-            "class Mid(Base):\n    def check(self, x):\n        return x\n"
-            "class TestX(Mid):\n    def test_x(self):\n        self.check(1)\n"),
-            ["no-assertion"])
-
-    def test_a_test_that_only_calls_itself_asserts_nothing(self):
-        self.assertEqual(rules("def test_x():\n    test_x()\n"), ["no-assertion"])
-
-    def test_a_helper_that_asserts_nothing_does_not_count(self):
-        self.assertEqual(rules(
-            "def check(x):\n    return x\n"
-            "def test_x():\n    check(compute())\n"), ["no-assertion"])
-        # the class has its own `check`; the one next door is not called
-        self.assertEqual(rules(
-            "class Other:\n    def check(self, x):\n        assert x\n"
-            "class TestX:\n    def check(self, x):\n        return x\n"
-            "    def test_x(self):\n        self.check(1)\n"), ["no-assertion"])
-
-    def test_a_method_of_another_object_is_not_the_helper(self):
-        self.assertEqual(rules(
-            "class TestX:\n    def check(self):\n        assert 1 == f()\n"
-            "    def test_x(self):\n        app.check()\n"), ["no-assertion"])
-
-    def test_an_assertion_under_a_short_name(self):
-        for body in ("eq = self.assertEqual\n        eq(f(), 1)",
-                     "f().addCallback(self.assertEqual, 1)"):
-            self.assertEqual(rules(
-                f"class TestX:\n    def test_x(self):\n        {body}\n"), [], body)
-
-    def test_the_line_matchers_pytest_gives_to_plugin_authors(self):
+    def test_what_pytest_printed_is_checked(self):
         for name in ("fnmatch_lines", "fnmatch_lines_random", "re_match_lines",
                      "re_match_lines_random", "no_fnmatch_line", "no_re_match_line"):
-            self.assertEqual(rules(
-                "def test_x(pytester):\n"
-                f"    pytester.runpytest().stdout.{name}(['*1 passed*'])\n"), [], name)
+            self.assertEqual(self.matched(f"pytester.runpytest().stdout.{name}(['*1 passed*'])"), [], name)
+        for body in ("result = pytester.runpytest()\nresult.stderr.fnmatch_lines([f'*{x} failed*'])",
+                     "def hook():\n    return 1\nr = pytester.run()\nr.stdout.fnmatch_lines('*x*')",
+                     "p = pytester.mkdir('a')\nr = pytester.run(p)\nif p:\n    log()\nr.stdout.fnmatch_lines(['a'])"):
+            self.assertEqual(self.matched(body), [], body)
+        self.assertEqual(self.matched("testdir.run().stdout.fnmatch_lines(['x'])", "self, *, testdir"), [])
 
-    def test_a_test_that_runs_the_one_it_replaces(self):
-        checks = "class Checks:\n    def test_x(self, data):\n        {}\n"
-        test = ("class TestX(Checks):\n    def test_x(self, data):\n"
-                "        super().test_x(data)\n")
-        self.assertEqual(rules(checks.format("assert run(data)") + test), [])
-        self.assertEqual(rules(checks.format("run(data)") + test), ["no-assertion"])
-        # the replaced test is in another file: whether it asserts is not seen here
-        self.assertEqual(rules(test), ["no-assertion"])
+    def test_what_only_looks_like_it(self):
+        run = "r = pytester.runpytest()\n"
+        for body in (run + "r.stdout.fnmatch_lines([])", run + "r.stdout.fnmatch_lines(['*'])",
+                     run + "r.stdout.re_match_lines(('.*', ''))", run + "lines = []\nr.stdout.fnmatch_lines(lines)", run + "r.stdout.fnmatch_lines()",
+                     run + "r.stdout.fnmatch_lines", run + "log(r.stdout.fnmatch_lines)",
+                     run + "check = lambda: r.stdout.fnmatch_lines(['x'])",
+                     run + "def check():\n    r.stdout.fnmatch_lines(['x'])",
+                     run + "if False:\n    r.stdout.fnmatch_lines(['x'])",
+                     run + "try:\n    r.stdout.fnmatch_lines(['x'])\nexcept BaseException:\n    pass",
+                     run + "return\nr.stdout.fnmatch_lines(['x'])",
+                     run + "if r:\n    return\nr.stdout.fnmatch_lines(['x'])",
+                     run + "pytest.skip('later')\nr.stdout.fnmatch_lines(['x'])",
+                     run + "r = Mock()\nr.stdout.fnmatch_lines(['x'])",
+                     run + "for r in fakes():\n    pass\nr.stdout.fnmatch_lines(['x'])",
+                     "m = Mock()\nm.stdout.fnmatch_lines(['x'])", "run().stdout.fnmatch_lines(['x'])"):
+            self.assertEqual(self.matched(body), SMOKE, body)
+        body = "pytester.runpytest().stdout.fnmatch_lines(['x'])"
+        self.assertEqual(self.matched(body, "self"), SMOKE)
+        self.assertEqual(judged(f"@quiet\ndef test_x(pytester):\n    {body}\n"), SMOKE)
+        self.assertEqual(judged(f"@pytest.mark.slow\ndef test_x(pytester):\n    {body}\n"), [])
+        self.assertEqual(self.matched(body, setup="@pytest.fixture\ndef pytester():\n    return Mock()\n"), SMOKE)
 
-    def test_a_function_is_not_mistaken_for_a_method_of_the_same_name(self):
-        self.assertEqual(rules(
-            "def check(x):\n    assert x\n"
-            "class TestX(base.Checks):\n    def test_x(self):\n"
-            "        self.check(1)\n"), ["no-assertion"])
 
-    def test_a_dead_assertion_beside_a_helper_does_not_fail_the_gate(self):
-        findings, _ = analyse_source(
-            "def check(x):\n    assert x > 0\n"
-            "def test_x():\n    check(compute())\n    assert True\n", "t.py")
-        self.assertEqual([(f.rule, f.severity) for f in findings],
-                         [("tautology", "low")])
+class TestHelpers(unittest.TestCase):
+    """A test may leave its assertion to a helper. The finding then names it and is
+    a low note. It never goes away and never softens a high finding: two versions
+    that did, on evidence from the syntax tree, let the tests below pass."""
 
+    def test_the_finding_names_the_helper(self):
+        for body in ("check(run())", "outer(run())", "with check(run()):\n    run()", "for _ in run():\n    check(1)"):
+            setup = "import app\n" + CHECK + "def outer(x):\n    outer(x)\n    check(x)\n"
+            findings, _ = analyse_source(f"{setup}def test_x():\n{block(body, 4)}", "t.py")
+            self.assertEqual([(f.rule, f.severity) for f in findings], NOTE, body)
+            self.assertIn("check() in line 2 holds an assertion", findings[0].detail)
+            self.assertEqual(findings[0].line, 7)
 
-class TestWhatOnlyLooksLikeAnAssertion(unittest.TestCase):
-    """A review of the helper rule found empty tests that it called honest: it
-    believed any name that begins with `assert`, any helper that was mentioned,
-    and any helper that held an assertion, `assert True` included. So a helper has
-    to be called, and an assertion that can fail has to run in it."""
+    def test_a_method_of_the_class_or_of_its_bases(self):
+        base = "class Base:\n    def check(self, x):\n        assert x\n    def test_x(self):\n        assert run()\n"
+        for call in ("self.check(1)", "cls.check(1)", "super().check(1)", "super().test_x()"):
+            for bases in ("Base", "unittest.TestCase, Mid"):
+                source = (f"{base}class Mid(Base, app.Other):\n    pass\n"
+                          f"class TestX({bases}):\n    def test_x(self):\n        {call}\n")
+                self.assertEqual(judged(source), NOTE, source)
+        template = ("class Base:\n    def outer(self, x):\n        self.check(x)\n    def check(self, x):\n        {}\n"
+                    "class TestX(Base):\n    def check(self, x):\n        {}\n    def test_x(self):\n        self.outer(1)\n")
+        self.assertEqual(judged(template.format("return x", "assert x")), NOTE)
+        self.assertEqual(judged(template.format("assert x", "return x")), SMOKE)
+        inner = f"class TestX:\n    class TestY:\n{block(CHECK, 8)}        def test_x(self):\n            self.check(1)\n"
+        self.assertEqual(judged(inner), NOTE)
 
-    CHECK = "def check(x):\n    assert x\n"
-
-    def judged(self, body, setup=""):
-        lines = "".join(f"        {line}\n" for line in body.splitlines())
-        findings, _ = analyse_source(
-            f"{setup}class TestX(base.Checks):\n    def test_x(self):\n{lines}", "t.py")
-        return [(f.rule, f.severity) for f in findings]
-
-    def assert_nothing(self, body, setup=""):
-        """The body asserts nothing, so `assert True` beside it still fails the gate."""
-        case = setup + body
-        self.assertEqual(self.judged(body, setup), [("no-assertion", "medium")], case)
-        self.assertEqual(self.judged(body + "\nassert True", setup),
-                         [("tautology", "high")], case)
-
-    def assert_honest(self, body, setup=""):
-        self.assertEqual(self.judged(body, setup), [], setup + body)
-
-    def test_a_noun_that_begins_with_assert(self):
-        for body in ("assertion = build_saml_assertion()\npost('/login', data=assertion)",
-                     "r = post('/login')\nlog(r.assertions)",
-                     "assert_ok = post('/login').ok\nstore(assert_ok)",
-                     "store(settings.assert_mode, self.assertion)"):
-            self.assert_nothing(body)
-
-    def test_an_assertion_that_is_not_called(self):
-        for body in ("m = run()\nm.assert_called_once", "run(self.assertEqual)",
-                     "eq = self.assertEqual\nrun()", "run(self.assertEqual.__name__)"):
-            self.assert_nothing(body)
-
-    def test_a_helper_that_is_not_called(self):
-        for body in ("marshal.dumps(check.__code__)", "run()\ncheck", "run(check)", "log(f'{check}')",
-                     "f = check\nrun()", "run([check])", "run()\nif check is not None:\n    run()",
-                     "f = partial(check, run())", "partial()()", "partial(run, check)(1)", "wrap(check)(run())",
-                     "run(lambda: check(1))",
-                     "todo = (check(x) for x in run())", "f = check\nf = run\nf(1)",
-                     "class Fake:\n    def go(self):\n        check(1)\nrun(Fake())"):
-            self.assert_nothing(body, self.CHECK)
-
-    def test_a_failure_in_a_thread_does_not_fail_the_test(self):
-        self.assert_nothing("Thread(target=check, args=[run()]).start()", self.CHECK)
-
-    def test_the_code_of_another_test_is_only_looked_at(self):
-        """CPython's test_marshal.py, `test_many_codeobjects`."""
-        self.assert_nothing(
-            "count = 5000\ncodes = (TestY.test_y.__code__,) * count\nmarshal.dumps(codes)",
-            "class TestY:\n    def test_y(self):\n        assert run()\n")
-
-    def test_a_helper_whose_assertion_cannot_fail(self):
-        for lines in ("assert True", "assert (x == 1, 'must be 1')", "assert x is x",
-                      "self.assertEqual(2, 2)", "eq = self.assertEqual; eq(2, 2)",
-                      "m = Mock(); m(); m.assert_called_once()",
-                      "pytest.raises(E)", "self.assertRaises(E)", "self.assertRaisesRegex(E, 'x')",
-                      "return x\n    assert x", "raise Done\n    assert x",
-                      "for y in x:\n        continue\n        assert y",
-                      "while x:\n        break\n        assert x",
-                      "if False:\n        assert x", "if 1:\n        run()\n    else:\n        assert x",
-                      "try:\n        assert x\n    except AssertionError:\n        pass",
-                      "try:\n        assert x\n    except (KeyError, Exception) as e:\n        log(e)",
-                      "try:\n        assert x\n    except:\n        return False",
-                      "try:\n        assert x\n    except BaseException:\n        log()",
-                      "with suppress(AssertionError):\n        assert x"):
-            helper = f"def check(x):\n    {lines}\n"
-            self.assert_nothing("check(post('/login'))", helper)
-            self.assert_nothing("outer(post('/login'))", helper + "def outer(x):\n    check(x)\n")
-            if "    assert x" in lines:  # nor when the helper is what is never called
-                self.assert_nothing("x = 1\n" + lines.replace("\n    ", "\n").replace(
-                    "assert x", "check(x)").replace("assert y", "check(y)"), self.CHECK)
-
-    def test_a_helper_with_an_inner_function_that_nobody_calls(self):
-        for inner in ("def inner():\n        assert x", "inner = lambda: self.assertTrue(x)",
-                      "class Inner:\n        def go(self):\n            assert x",
-                      "def inner():\n        assert x\n    return inner",
-                      "async def inner():\n        assert x\n    inner()",
-                      "def inner():\n        inner()\n    inner()"):
-            self.assert_nothing("check(run())", f"def check(x):\n    {inner}\n")
-
-    def test_a_coroutine_or_a_generator_that_nobody_runs(self):
-        """`check(x)` without `await` runs nothing at all, and the test passes."""
-        for helper in ("async def check(x):\n    assert x\n", "def check(x):\n    assert x\n    yield\n"):
-            self.assert_nothing("check(run())", helper)
-            self.assert_nothing("todo = [check(run())]", helper)
-            self.assert_nothing("run(check(run()))", helper)
-
-    def test_a_helper_whose_names_only_look_like_assertions(self):
-        """`assert_ok` is judged by what it does when it is in the same file."""
-        for line in ("post('/login', data=assertion_for(x))", "log(x.assertions())", "x.fail()",
-                     "alarm.raises(x)", "assert_type(x, int)", "eq_(x, 1)", "assert_ok(x)"):
-            self.assert_nothing("check(run())",
-                                f"def assert_ok(x):\n    return x\ndef check(x):\n    {line}\n")
-        self.assert_nothing("self._assert_path(run())", "class Checks:\n"
-                            "    def _assert_path(self, x):\n        eq_(x, 1)\n")
-
-    def test_a_helper_that_is_handed_a_mock(self):
-        """The rule `mock-only`, with the last line moved into a helper."""
-        for helper in ("m.assert_called_once()", "assert m.called"):
-            helper = f"def check(m):\n    {helper}\n"
-            self.assert_nothing("m = Mock()\nm(1)\ncheck(m)", helper)
-            self.assert_nothing("outer()", helper + "def outer():\n    m = Mock()\n    m(1)\n    check(m)\n")
-            self.assert_honest("m = Mock()\nrun(m)\ncheck(m)", helper)
-
-    def test_a_helper_from_another_file(self):
-        """It may assert or not. This file does not show it, and the finding says so."""
-        for setup in ("from checks import check\n", self.CHECK + "from checks import check\n",
-                      self.CHECK + "import checks as check\n", self.CHECK + "check = build()\n",
-                      "class A(B if C else D):\n    pass\n"):
-            self.assert_nothing("check(run())", setup)
-        for body in ("self.check(run())", "super().check(run())", "super().test_x()"):
-            for name in ("Next", "Checks"):  # the base is `base.Checks`, not this one
-                self.assert_nothing(body, self.CHECK + f"class {name}:\n"
-                                    "    def check(self, x):\n        assert x\n"
-                                    "    def test_x(self):\n        assert run()\n")
+    def test_a_function_that_holds_no_assertion_is_not_named(self):
+        for setup, body in (("", "check(run())"), ("from checks import check\n", "check(run())"),
+                            ("def check(x):\n    return x\n", "check(run())"),
+                            ("def check(x):\n    assert True\n", "check(run())"),
+                            ("def check(x):\n    self.assertEqual(2, 2)\n    assert (x, 1)\n", "check(run())"),
+                            ("def a(x):\n    b(x)\ndef b(x):\n    a(x)\n", "a(run())"),
+                            (CHECK, "self.check(run())"), (CHECK, "app.check(run())"),
+                            (CHECK, "marshal.dumps(check.__code__)"), (CHECK, "run(check)"),
+                            (f"class Other:\n{block(CHECK, 4)}", "self.check(run())"),
+                            (f"class Other:\n{block(CHECK, 4)}", "check(run())"),
+                            (f"class Checks:\n{block(CHECK, 4)}", "self.check(run())"),
+                            (f"class Other:\n{block(CHECK, 4)}", "super().check(run())")):
+            for cls, indent in (("", 4), ("class TestX(app.Checks):\n    ", 8)):
+                source = f"{setup}{cls}def test_x(self):\n{block(body, indent)}"
+                self.assertEqual(judged(source), SMOKE, source)
         findings, _ = analyse_source("def test_x():\n    check(run())\n", "t.py")
         self.assertIn("unless code from another file asserts for it", findings[0].detail)
 
-    def test_a_name_the_test_binds_itself_is_not_the_helper(self):
-        for body in ("def check(x):\n    return x\ncheck(run())", "from app import check\ncheck(run())",
-                     "def go(check):\n    check(1)\ngo(run())", "check = build()\ncheck(1)",
-                     "import app as check\ncheck(run())",
-                     "import check.fast\ncheck(run())", "for check in run():\n    check(1)",
-                     "try:\n    run()\nexcept E as check:\n    check(1)",
-                     "match run():\n    case [check]:\n        check(1)"):
-            self.assert_nothing(body, self.CHECK)
+    def test_the_nearest_method_decides(self):
+        self.assertEqual(judged(
+            "class Base:\n    def check(self, x):\n        assert x\n"
+            "class Mid(Base):\n    def check(self, x):\n        return x\n"
+            "class TestX(Mid):\n    def test_x(self):\n        self.check(1)\n"), SMOKE)
+        self.assertEqual(judged(
+            "class TestA(TestB):\n    def test_x(self):\n        self.check(1)\n"
+            "class TestB(TestA):\n    pass\n"), SMOKE)
 
-    def test_a_helper_that_calls_itself(self):
-        self.assert_nothing("a(run())", "def a(x):\n    b(x)\ndef b(x):\n    a(x)\n")
+    # Setup, then body. None of these tests can fail, and most hand something to a
+    # function that asserts.
+    CANNOT_FAIL = (
+        # what is asserted is true whatever the code does
+        (CHECK, "run()\ncheck(True)"), (CHECK, "ok = True\nrun()\ncheck(x=ok)"),
+        ("def check(a, b=2):\n    assert a == b\n", "run()\ncheck(2)"),
+        (CHECK + "def outer(y):\n    check(y)\n", "run()\nouter(1)"),
+        *((f"def check(x):\n    {line}\n", "check(run())") for line in (
+            "assert True", "assert (x == 1, 'must be 1')", "assert x is x", "assert x or True",
+            "assert [x == 1]", "assert lambda: x == 1", "assert (y == 1 for y in x)", "assert f'got {x}'",
+            "assert x in (x,)", "ok = True\n    assert ok", "self.assertEqual(first=1, second=1)",
+            "m = Mock()\n    m(x)\n    m.assert_called_once_with(x)",
+            "with pytest.raises(E):\n        raise E",
+            # it never runs
+            "return x\n    assert x", "if False:\n        assert x", "if TYPE_CHECKING:\n        assert x",
+            "for _ in ():\n        assert x", "while x:\n        break\n        assert x",
+            "with lock:\n        return x\n    assert x", "def inner():\n        assert x\n    return inner",
+            "False and self.assertTrue(x)", "pytest.skip('later')\n    assert x",
+            # its failure is swallowed
+            "try:\n        assert x\n    except Exception:\n        pass",
+            "try:\n        assert x\n    finally:\n        return",
+            "with suppress(AssertionError):\n        assert x")),
+        ("OFF = False\ndef check(x):\n    if OFF:\n        assert x\n", "check(run())"),
+        ("def check(x, strict=False):\n    if strict:\n        assert x\n", "check(run())"),
+        # the helper is not the function that runs, or it does not run
+        *((CHECK + line, "check(run())") for line in (
+            "check = print\n", "check: object = print\n", "check, other = print, 1\n", "from quiet import *\n",
+            "if True:\n    def check(x):\n        pass\n", "def setup_module():\n    global check\n    check = print\n",
+            "for check in (print,):\n    pass\n", "class check:\n    def __init__(self, x):\n        pass\n")),
+        ("@quiet\n" + CHECK, "check(run())"), ("async " + CHECK, "check(run())"),
+        (CHECK + "    yield\n", "check(run())"),
+        *((CHECK, body) for body in (
+            "check = print\ncheck(run())", "from app import check\ncheck(run())", "f = check\nf = print\nf(run())",
+            "def check(x):\n    return x\ncheck(run())", "with patch('t.check'):\n    check(run())",
+            "run(lambda: check(run()))", "def later():\n    check(run())\nrun(later)",
+            "def later():\n    check(run())", "f = lambda: check(run())", "[check(x) for x in []]",
+            "True or check(run())", "todo = (check(x) for x in run())", "partial(check, run())",
+            "Thread(target=check, args=[run()]).start()", "run()\nm = Mock()\nm()\ncheck(m)", "check",
+            "try:\n    check(run())\nexcept AssertionError:\n    pass", "return\ncheck(run())",
+            # only a name begins like an assertion
+            "assertion = build_saml_assertion()\npost('/login', data=assertion)", "log(run().assertions)",
+            "run(self.assertEqual)", "m = run()\nm.assert_called_once", "marshal.dumps(TestY.test_y.__code__)")),
+    )
 
-    def test_what_is_really_called_counts(self):
-        for name in ("check", "self.assertTrue", "assert_equal", "tm.assert_equal"):
-            for body in (f"f = {name}\nf(run())", f"f = partial({name}, 1)\nf(run())",
-                         f"run().addCallback({name}, 1)", f"self.addCleanup({name}, run())",
-                         f"run().addCallbacks(log, {name})",
-                         f"f = lambda x: {name}(x)\nf(run())"):
-                self.assert_honest(body, self.CHECK)
-        for body in ("eq = self.assertEqual\neq(2, 2)\neq(run(), 1)\neq(3, 3)",
-                     "[check(x) for x in run()]", "def go():\n    check(run())\ngo()",
-                     "run().addCallback(lambda x: check(x))", "if quick():\n    return\ncheck(run())",
-                     "try:\n    check(run())\nexcept KeyError:\n    pass",
-                     "try:\n    check(run())\nexcept Exception:\n    log()\n    raise",
-                     "try:\n    run()\nexcept Exception as e:\n    check(e)",
-                     "with suppress(KeyError):\n    check(run())", "with lock:\n    check(run())",
-                     "with timer(Exception):\n    check(run())", "check({**run()})"):
-            self.assert_honest(body, self.CHECK)
+    def test_a_test_that_cannot_fail_is_always_reported(self):
+        self.assertGreater(len(self.CANNOT_FAIL), 60)
+        for setup, body in self.CANNOT_FAIL:
+            for cls, indent in (("", 4), ("class TestX(app.Checks):\n    ", 8)):
+                source = f"{setup}{cls}def test_x(self):\n{block(body, indent)}"
+                self.assertEqual([rule for rule, _ in judged(source)], ["no-assertion"], source)
+                # and `assert True` beside it fails the gate, before it and after it
+                line = block("assert True", indent)
+                self.assertEqual(judged(source + line), [("tautology", "high")], source)
+                source = source.replace("def test_x(self):\n", f"def test_x(self):\n{line}")
+                self.assertEqual(judged(source), [("tautology", "high")], source)
 
-    def test_a_coroutine_or_a_generator_that_is_run(self):
-        helper = "async def check(x):\n    assert x\n"
-        for body in ("await check(run())", "asyncio.run(check(run()))",
-                     "self.loop.run_until_complete(check(run()))",
-                     "async def main():\n    await check(run())\nasyncio.run(main())"):
-            self.assert_honest(body, helper)
-        helper = "@contextmanager\ndef check(x):\n    yield\n    assert x\n"
-        for body in ("with check(run()):\n    run()", "for _ in check(run()):\n    run()",
-                     "yield from check(run())"):
-            self.assert_honest(body, helper)
+    def test_the_same_with_a_method_as_the_helper(self):
+        test = "class TestX(unittest.TestCase):\n    def test_x(self):\n        self.check(run())\n"
+        check = "    def check(self, x):\n        assert x\n"
+        for source in (test + check + "    check = print\n", test + check + "TestX.check = print\n",
+                       test + check + "    def setUp(self):\n        self.check = print\n",
+                       "class A:\n    def check(self, x):\n        pass\nclass B:\n" + check
+                       + test.replace("unittest.TestCase", "A, B")):
+            self.assertEqual([rule for rule, _ in judged(source)], ["no-assertion"], source)
+            source = source.replace("self.check(run())\n", "self.check(run())\n        assert True\n")
+            self.assertEqual(judged(source), [("tautology", "high")], source)
 
-    def test_a_helper_that_can_fail(self):
-        for line in ("assert True; assert x", "assert False, 'unreachable'", "self.fail(x)",
-                     "raise AssertionError(x)", "with pytest.raises(E): x()", "self.assertRaises(E, x)",
-                     "with self.assertRaises(E): x()", "pytest.raises(E, x)",
-                     "np.testing.assert_equal(x, 1)",
-                     "x.stdout.fnmatch_lines(['*ok*'])", "assert list(y for y in x)",
-                     "def inner():\n        yield x\n    assert list(inner())",
-                     "def inner(): assert x\n    inner()",
-                     "def inner():\n        inner()\n        assert x\n    inner()", "return assert_equal(x, 1)"):
-            self.assert_honest("check(run())", f"app.debug = True\ndef check(x):\n    {line}\n")
+    def test_a_very_long_chain_of_helpers_is_not_followed_to_its_end(self):
+        """Each test would walk it again, and a stranger's file could stop the run."""
+        def chain(n):
+            steps = "".join(f"def f{i}(x):\n    f{i + 1}(x)\n" for i in range(n))
+            return f"{steps}def f{n}(x):\n    assert x\ndef test_x():\n    f0(run())\n"
+        self.assertEqual(judged(chain(20)), NOTE)
+        self.assertEqual(judged(chain(2000)), SMOKE)
 
-    def test_a_class_inside_another_function_is_not_the_one_called(self):
-        self.assert_nothing("Checks().check(run())", "def other():\n    class Checks:\n"
-                            "        def check(self, x):\n            assert x\n")
-
-    def test_a_method_may_call_the_function_of_its_own_name(self):
-        self.assert_honest("Checks().check(run())", self.CHECK + "class Checks:\n"
-                           "    def check(self, x):\n        check(x)\n")
-
-    def test_a_method_of_a_class_in_the_test_does_not_hide_the_helper(self):
-        self.assert_honest("class Fake:\n    def check(self):\n        return 1\ncheck(Fake())",
-                           self.CHECK)
-
-    def test_a_helper_too_deep_to_read_proves_nothing(self):
-        """And it does not take the rest of the file with it."""
+    def test_a_helper_too_deep_to_read_is_not_named(self):
+        """And it does not take the test that calls it, or the rest of the file, with it."""
         report = analyse_file(
-            f"def check(a):\n    assert {'a + ' * 1200}a\n" + self.CHECK.replace("check", "ok")
-            + "def test_x():\n    check(run())\ndef test_y():\n    ok(run())\n", "t.py")
-        self.assertEqual([(f.test, f.rule) for f in report.findings], [("test_x", "no-assertion")])
+            f"def deep(a):\n    assert {'1 + ' * 1200}1\n" + CHECK
+            + "def test_x():\n    deep(run())\ndef test_y():\n    check(run())\n", "t.py")
+        self.assertEqual([(f.test, f.severity) for f in report.findings],
+                         [("test_x", "medium"), ("test_y", "low")])
         self.assertEqual(report.too_deep, [])
 
 

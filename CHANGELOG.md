@@ -10,23 +10,26 @@ Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
 
 ### Fixed
 
-- `empty-test` called a doctest a test that always passes: 104 of the 119 high
-  findings in CPython. A docstring with an example that doctest runs is left alone
-  in a file that imports doctest, and is a low note in one that does not. `>>> # TODO`
-  and an example marked `+SKIP` run nothing, so such a test is still empty.
-- `no-assertion` reported tests whose assertions sit in a helper of the same file
-  (`self.check(got)`), behind a short name (`eq = self.assertEqual`), or in pytest's
-  line matchers (`stdout.fnmatch_lines`). A helper counts when the test calls it and
-  an assertion that can fail runs in it; whatever the file does not show changes
-  nothing. CPython goes from 5,427 such findings to 1,746, pandas from 1,029 to
-  744, pytest from 499 to 27.
-- A dead `assert True` beside such a helper failed the gate; it is a low note now.
+- `empty-test` called a doctest a test that always passes. A docstring with
+  examples is left alone when the file has doctest run it, with
+  `tests.addTests(doctest.DocTestSuite())` in `load_tests`, and an example is sure
+  to use something from outside the docstring. An import of doctest, `>>> # TODO`,
+  `>>> pass` and an example marked `+SKIP` change nothing.
+- `no-assertion` reported the tests of pytest plugins, which assert with pytest's
+  line matchers (`result.stdout.fnmatch_lines([...])`). They count as an assertion
+  when the fixture `pytester` ran the result and there is a text to look for.
 
 ### Changed
 
+- `no-assertion` said "asserts nothing" about tests that leave it to a helper. When
+  the test calls a function of the same file that holds an assertion, the finding
+  is now a low note that names the function and its line. It does not go away, and
+  a dead `assert True` beside such a helper still fails the run: whether the
+  assertion in the helper runs and can fail, the tool does not judge.
 - The text of a `no-assertion` finding says that code from another file, which the
   tool does not read, may assert.
-- `tools/case_study.py` measures CPython and pandas as well.
+- `tools/case_study.py` measures CPython and pandas as well, and prints the medium
+  findings in a column of their own.
 
 ## [0.1.2] - 2026-12-25
 
