@@ -297,15 +297,17 @@ The same holds for pytest's way to assert about a run,
 `result.stdout.fnmatch_lines([...])`: `["*"]` matches every output. 470 of the 499
 findings in pytest's own suite are low notes that name such a call or a helper.
 
-Both suites as printed by `python tools/case_study.py third`:
+Both suites as printed by `python tools/case_study.py third` under Python 3.13. It cannot
+parse 9 of CPython's 849 files, most of them written in newer syntax, so their tests
+are not in the first row. The report lists them.
 
 | suite | commit | tests | findings | high | medium | low | verdict |
 |---|---|---|---|---|---|---|---|
 | python/cpython | `b3fb635` | 30365 | 5753 | 155 | 1928 | 3670 | FAIL |
 | pandas-dev/pandas | `ca0c74c` | 23463 | 1042 | 10 | 729 | 303 | FAIL |
 
-All ten high findings in pandas are tests with an empty body, green since the
-day they were written. Most are placeholders like this one, and a few switch off
+All ten high findings in pandas are tests with an empty body, green whatever
+the code does. Most are placeholders like this one, and a few switch off
 an inherited test on purpose:
 
 ```python

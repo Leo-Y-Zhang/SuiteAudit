@@ -19,6 +19,9 @@ Found by running 0.1.2 on CPython's own suite and on pandas, 53,828 tests.
   (`result.stdout.fnmatch_lines([...])`), which assert what a run printed.
 - An `empty-test` finding on a docstring with `>>>` examples says that they run only
   where something hands them to doctest, which plain pytest does not do.
+- A test that holds a number of more than 4,300 digits took the findings of its whole
+  file away, because Python refuses to print one, and the run could pass. The number
+  is no longer printed and the findings stay.
 - The text of a `no-assertion` finding says that code from another file, which the
   tool does not read, may assert.
 - `tools/case_study.py` measures CPython and pandas as well, and prints the medium

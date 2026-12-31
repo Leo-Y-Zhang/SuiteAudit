@@ -23,7 +23,8 @@ Checked: 2026-12-31
   `no-assertion` into a low note with its line (`Helpers` in `src/suiteaudit/detectors.py`); it never removes a finding and
   never softens a high one. Two versions of that rule that did let through dozens of tests that cannot fail, and so did two
   versions of a rule for doctests.
-- A rule that makes a finding go away lists what counts, never what does not: whatever nobody thought of is still reported.
+- One line does not hide the rest of its file: a number too long to print is described, a test nested too deeply to be read
+  is listed (`analyse_file`). A file that Python cannot parse is listed as not read, and the verdict is `WARN` at best.
 - Every number we measured comes from `tools/case_study.py`, which fetches thirteen projects at fixed commits, prints the
   tables of the README and lists the high findings by file and line. What such a finding is worth, we decided by reading it.
 

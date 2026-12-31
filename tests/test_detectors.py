@@ -13,10 +13,12 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
+from suiteaudit import detectors  # noqa: E402
 from suiteaudit.detectors import analyse_file, analyse_source  # noqa: E402
 
 
@@ -1497,7 +1499,7 @@ class TestDoctests(unittest.TestCase):
 
 class TestLineMatchers(unittest.TestCase):
     """`result.stdout.fnmatch_lines([...])` is how a pytest plugin's tests assert:
-    427 of the 499 findings in pytest's own suite. `["*"]` matches every output, so
+    447 of the 499 findings in pytest's own suite. `["*"]` matches every output, so
     the finding stays, as a low note that says where to look."""
 
     def test_the_finding_names_the_matcher(self):
@@ -1644,6 +1646,46 @@ class TestHelpers(unittest.TestCase):
         # a helper that is called again and again is read once
         again = "def log(x):\n    return x\n" + CHECK + "def test_x():\n" + "    log(run())\n" * 60
         self.assertEqual(judged(again + "    check(run())\n"), NOTE)
+
+    def test_the_evidence_says_whether_the_test_calls_the_helper_itself(self):
+        setup = CHECK + "def outer(x):\n    check(x)\n"
+        for body, said in (("check(run())", "calls check(), line 1"), ("outer(run())", "leads to check(), line 1"),
+                           ("outer(run())\n    check(run())", "calls check(), line 1")):
+            findings, _ = analyse_source(f"{setup}def test_x():\n    {body}\n", "t.py")
+            self.assertEqual([f.evidence for f in findings], [said], body)
+
+    def test_a_class_with_the_same_name_somewhere_else_is_another_class(self):
+        """What runs is the check of the class at the top, which asserts nothing."""
+        quiet = "    def check(self, x):\n        return x\n"
+        loud = "        def check(self, x):\n            assert x\n"
+        test = "    def test_x(self):\n        self.check(run())\n"
+        for source in (f"class TestX:\n{quiet}{test}class Other:\n    class TestX:\n{loud}",
+                       f"class TestX:\n{quiet}{test}def make():\n    class TestX:\n{loud}",
+                       f"class Base:\n{quiet}class TestX(Base):\n{test}class Other:\n    class Base:\n{loud}",
+                       f"class TestX:\n    class TestX:\n{loud}{quiet}{test}"):
+            self.assertEqual(judged(source), SMOKE, source)
+        self.assertEqual(judged(f"if run():\n    class Base:\n{loud}class TestX(Base):\n{test}"), NOTE)
+
+    def test_the_same_helpers_are_read_once_for_all_tests(self):
+        steps = "".join(f"def f{i}(x):\n" + "    log(x)\n" * 100 + f"    f{i + 1}(x)\n" for i in range(40))
+        tests = "".join(f"def test_{i}():\n    f0(run())\n" for i in range(200))
+        source = f"{steps}def f40(x):\n    assert x\n{tests}"
+        with mock.patch.object(detectors, "_calls", side_effect=detectors._calls) as read:
+            findings, n = analyse_source(source, "t.py")
+        self.assertEqual((n, {f.severity for f in findings}), (200, {"low"}))
+        self.assertLess(read.call_count, 1000)      # 40 helpers and what each test asks for itself
+
+    def test_a_number_too_long_to_print_hides_nothing(self):
+        """`ast.unparse` refuses a number of more than 4,300 digits. In a helper, or in a test,
+        it took the findings of the whole file away, and the run passed."""
+        long = "0x" + "f" * 4000
+        dead = f"assert (x == {long}, 'msg')"
+        for source, want in (
+                (f"def check(x):\n    {dead}\ndef test_x():\n    check(run())\n", SMOKE),
+                (f"def test_x(x):\n    {dead}\n", [("tautology", "high")]),
+                (f"@wrap({long})\ndef test_x():\n    pass\n", [("empty-test", "low")])):
+            self.assertEqual(judged(source + "def test_y():\n    assert True\n"),
+                             [*want, ("tautology", "high")], source[:40])
 
     def test_a_helper_too_deep_to_read_is_not_named(self):
         """And it does not take the test that calls it, or the rest of the file, with it."""
