@@ -1742,6 +1742,9 @@ class TestHelpers(unittest.TestCase):
             return f"{steps}def f{n}(x):\n    assert x\ndef test_x():\n    f0(run())\n"
         self.assertEqual(judged(chain(20)), NOTE)
         self.assertEqual(judged(chain(2000)), SMOKE)
+        # a helper that is called again and again is read once
+        again = "def log(x):\n    return x\n" + CHECK + "def test_x():\n" + "    log(run())\n" * 60
+        self.assertEqual(judged(again + "    check(run())\n"), NOTE)
 
     def test_a_helper_too_deep_to_read_is_not_named(self):
         """And it does not take the test that calls it, or the rest of the file, with it."""
