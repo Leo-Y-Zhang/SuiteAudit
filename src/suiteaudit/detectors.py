@@ -90,6 +90,22 @@ LINE_MATCHERS = frozenset({
     "re_match_lines", "re_match_lines_random", "no_re_match_line",
 })
 
+# How assertions are spelled. `assertion_for(user)` is an ordinary noun.
+ASSERTION_NAME = re.compile(r"assert(?:_|[A-Z])")
+
+# Assertions about a block, and how many arguments they take before a function to
+# call. `pytest.raises(E)` without `with` and without a function checks nothing.
+NEEDS_A_BLOCK = {
+    "raises": 1, "warns": 1, "deprecated_call": 0, "assertRaises": 1, "assertWarns": 1,
+    "assertRaisesRegex": 2, "assertWarnsRegex": 2, "assertLogs": 2, "assertNoLogs": 2,
+}
+
+# Methods that call what they are given, and how many of their first arguments:
+# the callbacks of Twisted's Deferred, and unittest's own `addCleanup`.
+CALLS_WHAT_IT_GETS = {
+    "addCallback": 1, "addCallbacks": 2, "addErrback": 1, "addBoth": 1, "addCleanup": 1,
+}
+
 # Builtins that cannot be the system under test. Calling one of these in a
 # test body is not evidence that production code ran.
 BUILTIN_CALLS = frozenset({
@@ -113,10 +129,6 @@ SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 # carrying another tool's pragma too has only one comment token:
 # `# noqa: B011  # suiteaudit: ignore[tautology]`.
 SUPPRESS_RE = re.compile(r"#\s*suiteaudit:\s*ignore(?:\[([^\]]*)\])?")
-
-# An example as doctest itself reads one: `>>>` first on its line, then a space
-# and some source.
-DOCTEST_EXAMPLE = re.compile(r"^[ \t]*>>> +\S", re.MULTILINE)
 
 # Limits on what a constant expression may contain before the tool will
 # evaluate it to learn whether it is true. `assert 2 ** 10 ** 9 == 0` is a
@@ -294,55 +306,201 @@ def mock_context(tree: ast.AST) -> MockContext:
 
 # A function of the file: (the class it is a method of or None, its name).
 _Key = tuple[str | None, str]
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+# What stands behind one of these in the same block never runs.
+_JUMPS = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+# What `except` has to name to catch a failed assertion; None is a bare `except:`.
+_CATCH_A_FAILURE = frozenset({None, "AssertionError", "Exception", "BaseException"})
+# An inner function runs when it is called, and that is where it is read. Whether
+# anybody reads a generator expression to its end, the tool does not work out.
+_NOT_RUN_HERE = _FUNCTIONS + (ast.Lambda, ast.GeneratorExp)
+
+
+class _Reading:
+    """What one function does when it is called, as far as its own text proves it.
+
+    `nodes` is what runs, `called` the names that are called. An inner function is
+    part of it once it is called. Left out is what never runs or cannot fail the
+    test: the lines behind a `return`, a branch under `if False:`, a `try` that
+    swallows the failure.
+    """
+
+    def __init__(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.nodes: list[ast.AST] = []
+        # the name, the call if there is one, and whether what it gives is awaited
+        self.called: list[tuple[ast.Name | ast.Attribute, ast.Call | None, bool]] = []
+        self.values = _values_bound_in(fn)
+        self._seen: set[tuple[int, int, bool]] = set()
+        self._run(fn.body)
+
+    def _run(self, body: list[ast.stmt]) -> None:
+        todo = _until_a_jump(body)
+        while todo:
+            n = todo.pop()
+            if isinstance(n, _NOT_RUN_HERE):
+                continue
+            self.nodes.append(n)
+            if isinstance(n, ast.Call):
+                self._call(n.func, n)
+                name = _attr_name(n.func)
+                for arg in n.args[:CALLS_WHAT_IT_GETS.get(name, 0)]:
+                    self._call(arg, None)
+                if name == "run_until_complete" or _dotted(n.func) == ["asyncio", "run"]:
+                    for arg in n.args:
+                        self._await(arg)
+            elif isinstance(n, (ast.Await, ast.YieldFrom)):
+                self._await(n.value)
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                self._await(n.iter)
+            elif isinstance(n, ast.withitem):
+                self._await(n.context_expr)
+            todo.extend(_children_that_run(n))
+
+    def _await(self, given: ast.AST) -> None:
+        """What a call gives back is run as well: `await check(x)`, `with check(x):`."""
+        if isinstance(given, ast.Call):
+            self._call(given.func, given, awaited=True)
+
+    def _call(self, func: ast.AST | None, call: ast.Call | None, awaited: bool = False) -> None:
+        # A body is read once; a name again for each call, whose arguments differ.
+        key = (id(func), id(call) if isinstance(func, (ast.Name, ast.Attribute)) else 0, awaited)
+        if key in self._seen:
+            return
+        self._seen.add(key)
+        if isinstance(func, ast.Name) and func.id in self.values:
+            values = self.values[func.id]
+            if len(values) == 1:  # bound twice, it may be either
+                self._call(values[0], call, awaited)
+        elif isinstance(func, _FUNCTIONS):
+            if awaited or not _waits(func):
+                self._run(func.body)
+        elif isinstance(func, (ast.Name, ast.Attribute)):
+            self.called.append((func, call, awaited))
+        elif isinstance(func, ast.Lambda):
+            self._run([ast.Expr(func.body)])
+        elif isinstance(func, ast.Call) and _attr_name(func.func) == "partial":
+            for arg in func.args[:1]:
+                self._call(arg, None, awaited)
+
+
+def _until_a_jump(body: list[ast.stmt]) -> list[ast.stmt]:
+    end = next((i for i, s in enumerate(body, 1) if isinstance(s, _JUMPS)), len(body))
+    return body[:end]
+
+
+def _children_that_run(n: ast.AST):
+    dead = None
+    if isinstance(n, (ast.If, ast.While, ast.IfExp)):
+        dead = {True: "orelse", False: "body"}.get(_truth(n.test))
+    elif isinstance(n, (ast.Try, ast.TryStar)) and any(map(_swallows, n.handlers)):
+        dead = "body"
+    elif isinstance(n, (ast.With, ast.AsyncWith)) and any(
+            isinstance(c, ast.Call) and _attr_name(c.func) == "suppress"
+            and any(_attr_name(a) in _CATCH_A_FAILURE for a in c.args)
+            for c in (i.context_expr for i in n.items)):
+        dead = "body"
+    for name, value in ast.iter_fields(n):
+        if name == dead:
+            continue
+        if isinstance(value, ast.AST):
+            yield value
+        elif isinstance(value, list):
+            yield from _until_a_jump([v for v in value if isinstance(v, ast.AST)])
+
+
+def _swallows(handler: ast.ExceptHandler) -> bool:
+    """Does this `except` catch a failed assertion and let the test go on?"""
+    kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return (any(_attr_name(k) in _CATCH_A_FAILURE for k in kinds)
+            and not any(isinstance(n, ast.Raise) for n in ast.walk(handler)))
+
+
+def _waits(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """`async def` and generators: calling one runs nothing of its body yet."""
+    todo: list[ast.AST] = list(fn.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.Yield, ast.YieldFrom)):
+            return True
+        if not isinstance(n, _NOT_RUN_HERE):
+            todo.extend(ast.iter_child_nodes(n))
+    return isinstance(fn, ast.AsyncFunctionDef)
+
+
+def _values_bound_in(fn: ast.AST) -> dict[str | None, list[ast.AST | None]]:
+    """The names `fn` binds itself and what to, None for all but a plain
+    `name = value` and an inner `def`. Such a name is not the helper of that name."""
+    values: dict[str | None, list[ast.AST | None]] = {}
+    assigned: dict[int, ast.AST] = {}
+    members: set[int] = set()
+
+    def bind(name: str | None, value: ast.AST | None = None) -> None:
+        values.setdefault(name, []).append(value)
+
+    for n in ast.walk(fn):  # a parent comes before its children
+        if isinstance(n, ast.Assign):
+            assigned.update((id(t), n.value) for t in n.targets)
+        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            bind(n.id, assigned.get(id(n)))
+        elif isinstance(n, ast.arg):
+            bind(n.arg)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                bind((a.asname or a.name).split(".")[0])
+        elif isinstance(n, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            bind(n.name)
+        elif isinstance(n, _FUNCTIONS + (ast.ClassDef,)):
+            if isinstance(n, ast.ClassDef):
+                members.update(id(m) for m in n.body)
+            if n is not fn and id(n) not in members:
+                bind(n.name, n if isinstance(n, _FUNCTIONS) else None)
+    return values
 
 
 class Helpers:
-    """Which functions and methods of one file lead to an assertion.
+    """The functions and methods of one file, to find the assertion a test leaves
+    to them: whole suites end their tests in `self.check(got)`.
 
-    Whole suites end their tests in `self.check(got)`, and a test that hands
-    its assertions to a helper asserts plenty. The tool looks at one file at a
-    time, so a helper imported from elsewhere stays unknown; one defined here
-    is followed, through as many steps as it takes.
-
-    A name that is mentioned counts like one that is called, because helpers
-    are also handed over: `run_in_thread(self.check)`.
+    One rule: a helper counts when the test calls it and an assertion that can fail
+    runs in it, or in a helper that it calls in turn. Both have to be seen in this
+    file. A name that is only mentioned, a helper from another file, a coroutine
+    nobody awaits prove nothing, and the finding stays.
     """
 
-    def __init__(self, tree: ast.Module) -> None:
-        self.defs: dict[_Key, ast.AST] = {}
+    def __init__(self, tree: ast.Module, mocks: MockContext) -> None:
+        self.mocks = mocks
+        self.defs: dict[_Key, ast.AST | None] = {}
         self.bases: dict[str, list[str]] = {}
-        self.by_method: dict[str, list[_Key]] = {}
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.defs[None, node.name] = node
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
-                continue
-            self.bases[node.name] = [_dotted(b)[-1] for b in node.bases if _dotted(b)]
-            for sub in node.body:
-                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    self.defs[node.name, sub.name] = sub
-        for key in self.defs:
-            if key[0] is not None:
-                self.by_method.setdefault(key[1], []).append(key)
-        self.asserting = self._close()
-
-    def _close(self) -> set[_Key]:
-        """Start at the functions that assert and walk back to their callers."""
-        callers: dict[_Key, list[_Key]] = {}
-        for key, node in self.defs.items():
-            for used in self._uses(node, key[0]):
-                callers.setdefault(used, []).append(key)
-        todo = [key for key, node in self.defs.items()
-                if _assertion_nodes(node) or _hands_over_assertion(node)
-                or self._runs_unseen_test(node, key[0])]
-        reached = set(todo)
+        self.heirs: dict[str, list[str]] = {}
+        self._define(tree.body, None)
+        todo: list[ast.AST] = [tree]
         while todo:
-            for caller in callers.get(todo.pop(), ()):
-                if caller not in reached:
-                    reached.add(caller)
-                    todo.append(caller)
-        return reached
+            node = todo.pop()
+            if isinstance(node, ast.ClassDef):
+                # `checks.Base` is a class of another file, whatever this one calls Base
+                self.bases[node.name] = [n[0] for n in map(_dotted, node.bases) if len(n) == 1]
+                self._define(node.body, node.name)
+            if not isinstance(node, _FUNCTIONS):  # a class in a function is its own affair
+                todo.extend(n for n in ast.iter_child_nodes(node)
+                            if isinstance(n, (ast.stmt, ast.ExceptHandler)))
+        for name, bases in self.bases.items():
+            for base in bases:
+                self.heirs.setdefault(base, []).append(name)
+        self._waits = functools.cache(_waits)
+        self._read: dict[_Key, tuple[bool, list[_Key]]] = {}
+        self._asserts: dict[_Key, bool] = {}
+
+    def _define(self, body: list[ast.stmt], cls: str | None) -> None:
+        """The last binding of a name holds. None stands for one that is no `def`."""
+        for n in body:
+            if isinstance(n, _FUNCTIONS):
+                self.defs[cls, n.name] = n
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                self.defs.update(((cls, (a.asname or a.name).split(".")[0]), None)
+                                 for a in n.names)
+            elif isinstance(n, ast.Assign):
+                self.defs.update(((cls, t.id), None) for t in n.targets
+                                 if isinstance(t, ast.Name))
 
     def _inherited(self, classes: list[str], name: str) -> list[_Key]:
         """The nearest definition of `name` in these classes or their bases."""
@@ -356,46 +514,111 @@ class Helpers:
                        if b not in seen]
         return []
 
-    def _method(self, cls: str | None, name: str) -> list[_Key]:
-        """The definitions `self.name` may mean inside `cls`: its own or an
-        inherited one. When this file's line of bases has none, any class's
-        method of that name, since a mixin's helper lives in the class that
-        mixes it in."""
-        return (self._inherited([cls] if cls is not None else [], name)
-                or self.by_method.get(name, []))
+    def _from_an_heir(self, cls: str, name: str) -> list[_Key]:
+        """A mixin's helper lives in a class that mixes it in, or in its bases."""
+        seen, todo = {cls}, [cls]
+        while todo:
+            for heir in self.heirs.get(todo.pop(), ()):
+                if heir not in seen:
+                    seen.add(heir)
+                    todo.append(heir)
+        return self._inherited(sorted(seen - {cls}), name)
 
-    def _uses(self, fn: ast.AST, cls: str | None) -> set[_Key]:
-        """The functions and methods of this file that `fn` mentions."""
-        nodes = list(ast.walk(fn))
-        bound = {n.id for n in nodes
-                 if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
-        bound.update(n.arg for n in nodes if isinstance(n, ast.arg))
-        out: set[_Key] = set()
-        for n in nodes:
-            if isinstance(n, ast.Name):
-                if n.id not in bound and (None, n.id) in self.defs:
-                    out.add((None, n.id))
-            elif isinstance(n, ast.Attribute):
-                owner = _dotted(n.value)
-                if owner in (["self"], ["cls"], ["super"]):
-                    out.update(self._method(cls, n.attr))
-                elif len(owner) == 1 and owner[0] in self.bases:
-                    out.update(self._method(owner[0], n.attr))
-        return out
+    def _meant(self, func: ast.AST, cls: str | None, own) -> list[_Key]:
+        """The functions of this file that a called name stands for."""
+        if isinstance(func, ast.Name):
+            return [(None, func.id)] if (None, func.id) in self.defs else []
+        owner, name = func.value, func.attr
+        made = isinstance(owner, ast.Call)
+        owner = owner.func if made else owner  # `super().check`, `Checker(x).check`
+        if not isinstance(owner, ast.Name):
+            return []
+        if owner.id in {"self", "cls"} and cls is not None:
+            return self._inherited([cls], name) or self._from_an_heir(cls, name)
+        if owner.id == "super" and cls is not None:
+            return self._inherited(self.bases[cls], name)
+        if owner.id in self.bases and owner.id not in own:
+            return self._inherited([owner.id], name)
+        return []
 
-    def _runs_unseen_test(self, fn: ast.AST, cls: str | None) -> bool:
-        """`super().test_x()` where no base in this file has a `test_x`: the
-        replaced test still runs, and what it asserts cannot be seen here."""
-        return cls is not None and any(
-            c.func.attr.startswith("test") and _dotted(c.func.value) == ["super"]
-            and not self._inherited(self.bases.get(cls, []), c.func.attr)
-            for c in _calls(fn) if isinstance(c.func, ast.Attribute))
+    def _look(self, test: TestFunction, cls: str | None) -> tuple[bool, list[_Key]]:
+        """Does an assertion that can fail run in this function itself, and which
+        helpers does it call?"""
+        read = _Reading(test.node)
+        holds = any(_asserts(n) for n in read.nodes)
+        helpers: list[_Key] = []
+        calls: list[ast.AST] = []
+        for func, call, awaited in read.called:
+            keys = [k for k in self._meant(func, cls, read.values) if self.defs[k]]
+            if keys:
+                helpers += [k for k in keys if awaited or not self._waits(self.defs[k])]
+                calls += [call] if call else []
+            elif _is_named_like_an_assertion(func):
+                name = _attr_name(func)
+                checks = awaited or not call or len(call.args) > NEEDS_A_BLOCK.get(name, -1)
+                holds = holds or checks and not (call and _cannot_fail(call, name))
+        if holds and detect_mock_only(test):
+            holds = False
+        if helpers and _mocks_alone(test, calls + _assertion_nodes(test.node)):
+            helpers = []  # they are handed a mock, and no production code ran
+        return holds, helpers
 
-    def assert_for(self, fn: ast.AST, cls: str | None) -> bool:
-        """Does `fn` reach an assertion through a helper of this file?"""
-        return (_hands_over_assertion(fn) or self._runs_unseen_test(fn, cls)
-                or any(k in self.asserting and self.defs[k] is not fn
-                       for k in self._uses(fn, cls)))
+    def _known(self, key: _Key) -> tuple[bool, list[_Key]]:
+        if key not in self._read:
+            fn = self.defs[key]
+            try:
+                self._read[key] = self._look(
+                    TestFunction(fn.name, fn, "", mocks=self.mocks), key[0])
+            except RecursionError:
+                self._read[key] = False, []  # too deep to be read proves nothing
+        return self._read[key]
+
+    def assert_for(self, test: TestFunction) -> bool:
+        """Does an assertion run for this test that `_assertion_nodes` cannot see?"""
+        cls = test.class_name.split(".")[-1] if test.class_name else None
+        holds, helpers = self._look(test, cls)
+        return holds or any(self._leads_to_one(k) for k in helpers)
+
+    def _leads_to_one(self, start: _Key) -> bool:
+        came_from: dict[_Key, _Key | None] = {start: None}
+        todo = [start]
+        while todo:
+            key = todo.pop()
+            if key in self._asserts:
+                found = self._asserts[key]
+            else:
+                found, helpers = self._known(key)
+                for k in helpers:
+                    if not found and k not in came_from:
+                        came_from[k] = key
+                        todo.append(k)
+            if found:
+                step: _Key | None = key
+                while step is not None:
+                    self._asserts[step] = True
+                    step = came_from[step]
+                return True
+        self._asserts.update(dict.fromkeys(came_from, False))
+        return False
+
+
+def _asserts(node: ast.AST) -> bool:
+    if isinstance(node, ast.Assert):
+        return not _cannot_fail(node)
+    return isinstance(node, ast.Raise) and _dotted(node.exc) == ["AssertionError"]
+
+
+def _is_named_like_an_assertion(func: ast.AST) -> bool:
+    """Is this the name of an assertion from another file? `assert_equal` and
+    `self.assertEqual` are; `assertion_for(user)`, `job.fail()` and
+    `alarm.raises()` only look like one."""
+    names, name = _dotted(func), _attr_name(func)
+    if name in {"raises", "warns", "deprecated_call"}:
+        return names in ([name], ["pytest", name])
+    if name == "fail":
+        return names in ([name], ["pytest", name], ["self", name], ["cls", name])
+    return name in LINE_MATCHERS or bool(
+        ASSERTION_NAME.match(name)) and name != "assert_type"  # typing's runs nothing
 
 
 def _imports_doctest(tree: ast.AST) -> bool:
@@ -420,7 +643,7 @@ def collect_tests(tree: ast.AST, path: str) -> list[TestFunction]:
             _collect_class(node, node.name, path, ctx, out)
     # Only when a test asserts nothing itself is the file searched for helpers,
     # and then once for the whole file.
-    helpers = functools.cache(lambda: Helpers(tree))
+    helpers = functools.cache(lambda: Helpers(tree, ctx))
     runs_doctests = _imports_doctest(tree)
     for test in out:
         test.helpers, test.runs_doctests = helpers, runs_doctests
@@ -529,22 +752,24 @@ def _assertion_nodes(fn) -> list[ast.AST]:
     return found
 
 
+def _doctest_runs(doc: str) -> bool:
+    """Is there an example in `doc` that doctest would run?
+
+    doctest's own parser is the judge, so `>>> # TODO` is none. It is imported
+    here because few files need it and it brings a dozen other modules along."""
+    if ">>>" not in doc:
+        return False
+    import doctest
+    try:
+        examples = doctest.DocTestParser().get_examples(doc)
+    except ValueError:  # doctest refuses to read it, so it runs nothing
+        return False
+    return any(not e.options.get(doctest.SKIP) for e in examples)
+
+
 def _helper_asserts(test: TestFunction) -> bool:
     """Does a helper defined in the same file make an assertion for the test?"""
-    if test.helpers is None:
-        return False
-    cls = test.class_name.split(".")[-1] if test.class_name else None
-    return test.helpers().assert_for(test.node, cls)
-
-
-def _hands_over_assertion(fn: ast.AST) -> bool:
-    """An assertion that is named and not called on the spot: `eq =
-    self.assertEqual`, `run_in_thread(self.assertTrue, done)`."""
-    nodes = list(ast.walk(fn))
-    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
-    return any(isinstance(n, (ast.Attribute, ast.Name))
-               and isinstance(n.ctx, ast.Load) and id(n) not in called
-               and (_attr_name(n) or "").startswith("assert") for n in nodes)
+    return test.helpers is not None and test.helpers().assert_for(test)
 
 
 def _mock_variables(fn, ctx: MockContext) -> set[str]:
@@ -829,6 +1054,19 @@ def _uses_outside_objects(fn, mocks: set[str], assertions: list[ast.AST],
     return False
 
 
+def _mocks_alone(test: TestFunction, judged: list[ast.AST]) -> set[str]:
+    """The mocks a test builds, when beside the `judged` calls nothing else runs."""
+    fn = test.node
+    # A parameter is a fixture, whatever it is called.
+    params = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
+    ctx = replace(test.mocks, elsewhere=test.mocks.elsewhere | params)
+    mocks = _mock_variables(fn, ctx)
+    if (not mocks or _calls_outside_mocks(fn, mocks, judged, ctx)
+            or _uses_outside_objects(fn, mocks, judged, ctx)):
+        return set()
+    return mocks
+
+
 def _suppressions(source: str) -> dict[int, frozenset[str] | None]:
     """Line number -> rules suppressed there (None means every rule)."""
     out: dict[int, frozenset[str] | None] = {}
@@ -892,13 +1130,14 @@ def _is_skip(stmt: ast.stmt) -> bool:
 # ---------------------------------------------------------------- detectors
 
 def detect_no_assertion(test: TestFunction) -> list[Finding]:
-    """A test that asserts nothing.
+    """A test in which no assertion is found.
 
     An assertion made by a helper in the same file is the test's own, see
-    `Helpers`. Only reports when the body does something, since an empty or `pass` body is
-    caught by the stronger rule below. A test that merely calls the system is
-    still a smoke test -- it fails if the call raises -- so this is medium, not
-    high, and says so.
+    `Helpers`. One made by code from another file cannot be seen, and the
+    finding says so. Only reports when the body does something, since an empty
+    or `pass` body is caught by the stronger rule below. A test that merely calls
+    the system is still a smoke test -- it fails if the call raises -- so this is
+    medium, not high.
     """
     fn = test.node
     if _assertion_nodes(fn) or _helper_asserts(test):
@@ -913,7 +1152,8 @@ def detect_no_assertion(test: TestFunction) -> list[Finding]:
     return [Finding(
         rule="no-assertion", severity="medium", test=test.qualified,
         file=test.file, line=fn.lineno,
-        detail="runs code but asserts nothing; it can only fail by raising",
+        detail="no assertion here or in a helper of this file; unless code from "
+               "another file asserts for it, it can only fail by raising",
         evidence=f"{len(body)} statement(s), 0 assertions")]
 
 
@@ -939,7 +1179,7 @@ def detect_empty_test(test: TestFunction) -> list[Finding]:
                            and isinstance(s.value, ast.Constant))]
     if meaningful or _always_skipped(fn):
         return []
-    if DOCTEST_EXAMPLE.search(ast.get_docstring(fn, clean=False) or ""):
+    if _doctest_runs(ast.get_docstring(fn, clean=False) or ""):
         if test.runs_doctests:
             return []
         return [Finding(
@@ -963,11 +1203,44 @@ def detect_empty_test(test: TestFunction) -> list[Finding]:
         evidence="no executable statements")]
 
 
-def _tautology(test: TestFunction, node: ast.AST, detail: str,
-               evidence: ast.AST) -> Finding:
-    return Finding(rule="tautology", severity="high", test=test.qualified,
-                   file=test.file, line=node.lineno, detail=detail,
-                   evidence=ast.unparse(evidence)[:80])
+def _cannot_fail(node: ast.AST, name: str | None = None) -> tuple[str, ast.AST] | None:
+    """Why this assertion is true before any code under test runs, and the part of
+    it that shows so; None for one that can fail. `name` is the name of a call."""
+    if isinstance(node, ast.Assert):
+        t = node.test
+        if _is_constant_expr(t):
+            if _truth(t) is True:
+                return "assertion is a constant expression that is true; it cannot fail", t
+        elif (isinstance(t, ast.Compare) and len(t.comparators) == 1
+              and isinstance(t.ops[0], ast.Is)
+              and _same_name(t.left, t.comparators[0])):
+            return ("a name is compared to itself with `is`; "
+                    "identity is reflexive by definition"), t
+        elif (isinstance(t, ast.Tuple)
+              and any(not isinstance(e, ast.Starred) for e in t.elts)):
+            # `assert (got == 4, "msg")`: a non-empty tuple is true
+            # whatever it holds. `(*xs,)` may be empty, so it is left.
+            return ("assertion is a non-empty tuple, which is "
+                    "always true; the parentheses probably belong around "
+                    "the condition only"), t
+    elif isinstance(node, ast.Call):
+        name = name or _attr_name(node.func)
+        if name in {"assertEqual", "assertIs", "assertAlmostEqual"} \
+                and len(node.args) >= 2:
+            a, b = node.args[0], node.args[1]
+            if _is_constant_expr(a) and _is_constant_expr(b):
+                if _constants_agree(name, a, b):
+                    return "both arguments are equal constants; it cannot fail", node
+            elif name == "assertIs" and _same_name(a, b):
+                return ("a name is compared to itself with "
+                        "assertIs; identity is reflexive by definition"), node
+        elif name in {"assertTrue", "assertFalse"} and node.args \
+                and _is_constant_expr(node.args[0]):
+            truth = _truth(node.args[0])
+            if truth is not None and truth == (name == "assertTrue"):
+                return ("argument is a constant that satisfies "
+                        "the assertion; it cannot fail"), node
+    return None
 
 
 def detect_tautology(test: TestFunction) -> list[Finding]:
@@ -996,48 +1269,12 @@ def detect_tautology(test: TestFunction) -> list[Finding]:
     out: list[Finding] = []
     fn = test.node
     for node in ast.walk(fn):
-        if isinstance(node, ast.Assert):
-            t = node.test
-            if _is_constant_expr(t):
-                if _truth(t) is True:
-                    out.append(_tautology(
-                        test, node, "assertion is a constant expression that "
-                        "is true; it cannot fail", t))
-            elif (isinstance(t, ast.Compare) and len(t.comparators) == 1
-                  and isinstance(t.ops[0], ast.Is)
-                  and _same_name(t.left, t.comparators[0])):
-                out.append(_tautology(
-                    test, node, "a name is compared to itself with `is`; "
-                    "identity is reflexive by definition", t))
-            elif (isinstance(t, ast.Tuple)
-                  and any(not isinstance(e, ast.Starred) for e in t.elts)):
-                # `assert (got == 4, "msg")`: a non-empty tuple is true
-                # whatever it holds. `(*xs,)` may be empty, so it is left.
-                out.append(_tautology(
-                    test, node, "assertion is a non-empty tuple, which is "
-                    "always true; the parentheses probably belong around "
-                    "the condition only", t))
-        elif isinstance(node, ast.Call):
-            name = _attr_name(node.func)
-            if name in {"assertEqual", "assertIs", "assertAlmostEqual"} \
-                    and len(node.args) >= 2:
-                a, b = node.args[0], node.args[1]
-                if _is_constant_expr(a) and _is_constant_expr(b):
-                    if _constants_agree(name, a, b):
-                        out.append(_tautology(
-                            test, node, "both arguments are equal constants; "
-                            "it cannot fail", node))
-                elif name == "assertIs" and _same_name(a, b):
-                    out.append(_tautology(
-                        test, node, "a name is compared to itself with "
-                        "assertIs; identity is reflexive by definition", node))
-            elif name in {"assertTrue", "assertFalse"} and node.args \
-                    and _is_constant_expr(node.args[0]):
-                truth = _truth(node.args[0])
-                if truth is not None and truth == (name == "assertTrue"):
-                    out.append(_tautology(
-                        test, node, "argument is a constant that satisfies "
-                        "the assertion; it cannot fail", node))
+        why = _cannot_fail(node)
+        if why:
+            detail, shown = why
+            out.append(Finding(
+                rule="tautology", severity="high", test=test.qualified, file=test.file,
+                line=node.lineno, detail=detail, evidence=ast.unparse(shown)[:80]))
     if out and (len(_assertion_nodes(fn)) > len(out) or _helper_asserts(test)):
         # The test also carries assertions that CAN fail, so the test itself
         # is not vacuous; the tautology is dead weight inside a real test.
@@ -1068,17 +1305,8 @@ def detect_mock_only(test: TestFunction) -> list[Finding]:
     """
     fn = test.node
     assertions = _assertion_nodes(fn)
-    if not assertions:
-        return []
-    # A parameter is a fixture, whatever it is called.
-    params = {a.arg for a in ast.walk(fn.args) if isinstance(a, ast.arg)}
-    ctx = replace(test.mocks, elsewhere=test.mocks.elsewhere | params)
-    mocks = _mock_variables(fn, ctx)
+    mocks = _mocks_alone(test, assertions) if assertions else set()
     if not mocks:
-        return []
-    if _calls_outside_mocks(fn, mocks, assertions, ctx):
-        return []
-    if _uses_outside_objects(fn, mocks, assertions, ctx):
         return []
 
     def touches_only_mocks(node: ast.AST) -> bool:

@@ -45,7 +45,8 @@ RULE_HELP = {
         "The test body is empty, or contains only a docstring. Reported at "
         "low severity instead of high when a decorator the tool does not know "
         "wraps it, since that decorator may run the real test, or when the "
-        "docstring holds `>>>` examples and the file never mentions doctest. "
+        "docstring holds a `>>>` example that doctest would run and the file "
+        "never imports doctest. "
         "Not at all in a file that imports doctest, nor under "
         "`@pytest.mark.skip` or `@unittest.skip(...)`.",
         "It always passes, in every version of the code, forever. It is a "
@@ -81,9 +82,11 @@ RULE_HELP = {
         "actually called. If the rule fires, nothing was.",
     ),
     "no-assertion": (
-        "The test runs code but asserts nothing, neither itself nor through "
-        "a helper defined in the same file.",
-        "It can only fail by raising, so it catches crashes and nothing else. "
+        "The test runs code, and no assertion is found in it or in a helper of "
+        "the same file. A helper counts when the test calls it and an assertion "
+        "that can fail runs in it.",
+        "Unless code from another file asserts for it, it can only fail by "
+        "raising, so it catches crashes and nothing else. "
         "That is worth something, which is why this is a warning and not a "
         "failure.",
         "A test whose helper is imported from another file: the tool reads "

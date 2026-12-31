@@ -56,7 +56,16 @@ cheapest route is a mock asserting on itself.
 | `empty-test` | high, or low under a decorator the tool does not know or with a doctest nothing runs | body is empty or a docstring; always passes |
 | `tautology` | high, or low beside real assertions | `assert True`, `assertEqual(2, 2)`, `assert x is x`, `assert (x == 1, "msg")`; never `assert False`, which is a fail-marker |
 | `mock-only` | high | every assertion inspects a mock the test itself built, and nothing but mocks and builtins is called; no production code runs |
-| `no-assertion` | medium | runs code but asserts nothing, neither itself nor through a helper in the same file, so it only catches crashes |
+| `no-assertion` | medium | runs code, but no assertion is found in it or in a helper of the same file, so it only catches crashes |
+
+A test may leave its assertion to a helper, and one rule says when that counts:
+**the test calls the helper, the helper is in the same file, and an assertion
+that can fail runs in it.** Calls are followed through further helpers, base
+classes and short names (`eq = self.assertEqual`). A helper that is only
+mentioned or handed to a thread, an `async` one that nobody awaits, `assert True`,
+an assertion behind a `return` and a variable called `assertion` prove nothing.
+The tool reads one file at a time: code from another file may assert, and the
+finding says so.
 
 `mock-only` is the one that matters. It is the characteristic shape of a
 generated test: construct a double, assert the double was called, go green.
@@ -241,11 +250,11 @@ The eight suites after the fix, as printed by `python tools/case_study.py`
 | pallets/flask | `d318b68` | 372 | 2 | 0 | 0 | WARN |
 | encode/httpx | `b5addb6` | 539 | 2 | 0 | 0 | WARN |
 | Textualize/rich | `9d8f9a3` | 694 | 10 | 0 | 0 | WARN |
-| pydantic/pydantic | `2261ae1` | 2799 | 93 | 0 | 0 | WARN |
+| pydantic/pydantic | `2261ae1` | 2799 | 96 | 0 | 0 | WARN |
 | pytest-dev/pytest (excluding example_scripts/*) | `431f3e1` | 2741 | 27 | 0 | 0 | WARN |
-| django/django | `177fb98` | 9745 | 273 | 2 | 1 | FAIL |
+| django/django | `177fb98` | 9745 | 279 | 2 | 1 | FAIL |
 | psf/black | `20622e1` | 259 | 12 | 0 | 0 | WARN |
-| urllib3/urllib3 | `278d98d` | 883 | 30 | 0 | 0 | WARN |
+| urllib3/urllib3 | `278d98d` | 883 | 37 | 0 | 0 | WARN |
 
 Every medium finding is `no-assertion`. The two high findings are the two
 deliberately empty Django tests; the low finding is the decorated one. Across
@@ -265,17 +274,21 @@ published 0.1.2:
   body is a docstring with `>>>` examples is a test, and doctest runs it. In a
   file that imports doctest it is now left alone. In a file that does not, it is
   a low note, because a plain test runner calls the function and passes it.
+  Python's own doctest parser says what an example is: `>>> # TODO` is none, and
+  one marked `+SKIP` is not run, so such a test is still an empty test.
 - **`no-assertion` said "asserts nothing" about tests that end in
   `self.check(got)`.** The helper, a few lines further up in the same file,
-  asserts plenty. Helpers in the same file are now followed, through as many
-  steps and base classes as it takes. So are `eq = self.assertEqual`,
-  `super().test_x()` when the replaced test is in another file, and the line
-  matchers pytest gives to plugin authors (`result.stdout.fnmatch_lines`).
+  asserts plenty. Such a helper is now read, by the rule under "What it finds".
+  The line matchers pytest gives to plugin authors
+  (`result.stdout.fnmatch_lines`) count as assertions too.
+
+Both suites as printed by `python tools/case_study.py third`; the first column of
+findings is the same script with 0.1.2 installed:
 
 | suite | commit | tests | findings in 0.1.2 | findings now | high | low | verdict |
 |---|---|---|---|---|---|---|---|
-| python/cpython | `b3fb635` | 30365 | 5753 | 1919 | 47 | 173 | FAIL |
-| pandas-dev/pandas | `ca0c74c` | 23463 | 1042 | 600 | 10 | 3 | FAIL |
+| python/cpython | `b3fb635` | 30365 | 5753 | 1966 | 51 | 169 | FAIL |
+| pandas-dev/pandas | `ca0c74c` | 23463 | 1042 | 757 | 10 | 3 | FAIL |
 
 All ten serious findings in pandas are tests with an empty body, green since the
 day they were written. Most are placeholders like this one, and a few switch off
@@ -287,19 +300,16 @@ def test_replace_limit(self):
     pass
 ```
 
-The 47 in CPython are a boundary of the tool. 28 of them check the language
+The 51 in CPython are a boundary of the tool. 32 of them check the language
 itself (`assertEqual(7 // 2, 3)`), and in the one project where the language is
 the code under test, that is a real test. Two more, in `test_socket.py`, are the
 server's half of a test whose client half does the checking.
 
 The second table above follows the same rules: pytest went from 499 findings to
-27, Django from 423 to 273. To check this without the tool, 27 files of CPython's
-suite were run with every unittest assertion counted. Of the 472 tests there whose
-finding went away and that could be run, 468 asserted something, and the other
-four raise `AssertionError` in a helper when a value is wrong. Of the 155 findings
-that remain there, 87 are honest tests too, 79 of them because their helper is
-imported from another file, which the tool does not read. These rules are in the
-source and not yet in a release.
+27, Django from 423 to 279. Many of the `no-assertion` findings that
+remain belong to honest tests as well: their helper is imported, or they run a test
+of a base class in another file, as the extension arrays of pandas do. The tool
+does not guess about them. These rules are in the source and not yet in a release.
 
 [PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.
