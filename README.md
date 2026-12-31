@@ -124,7 +124,7 @@ into `PASS`.
 ```yaml
 repos:
   - repo: https://github.com/Leo-Y-Zhang/SuiteAudit
-    rev: v0.1.2
+    rev: v0.1.3
     hooks:
       - id: suiteaudit
 ```
@@ -136,7 +136,7 @@ like a test module but holds no tests (a `test_utils.py` of helpers) is
 ### GitHub Actions
 
 ```yaml
-- uses: Leo-Y-Zhang/SuiteAudit@v0.1.2
+- uses: Leo-Y-Zhang/SuiteAudit@v0.1.3
   with:
     path: tests          # default: .
     fail-on: high        # high (default), any, never
@@ -323,7 +323,7 @@ are the server's half of a test whose client half does the checking.
 
 Many medium findings belong to honest tests as well: their helper is imported, or
 they run a test of a base class in another file, as the extension arrays of pandas
-do. These rules are in the source and not yet in a release.
+do. These rules are in every release from 0.1.3 on.
 
 [PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.
