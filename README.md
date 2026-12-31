@@ -292,10 +292,14 @@ itself (`assertEqual(7 // 2, 3)`), and in the one project where the language is
 the code under test, that is a real test. Two more, in `test_socket.py`, are the
 server's half of a test whose client half does the checking.
 
-The second table above shows the same rules: pytest went from 499 findings to
-27, Django from 423 to 273. A helper imported from another file is still
-unknown to the tool, so some of the medium findings that remain are honest tests
-too. These rules are in the source and not yet in a release.
+The second table above follows the same rules: pytest went from 499 findings to
+27, Django from 423 to 273. To check this without the tool, 27 files of CPython's
+suite were run with every unittest assertion counted. Of the 472 tests there whose
+finding went away and that could be run, 468 asserted something, and the other
+four raise `AssertionError` in a helper when a value is wrong. Of the 155 findings
+that remain there, 87 are honest tests too: their helper is imported from another
+file, which the tool does not read. These rules are in the source and not yet in a
+release.
 
 [PRINCIPLES.md](https://github.com/Leo-Y-Zhang/SuiteAudit/blob/main/PRINCIPLES.md) is one page with the promises, the rules of the code and
 what could go wrong.

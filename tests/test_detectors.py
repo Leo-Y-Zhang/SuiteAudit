@@ -1588,6 +1588,23 @@ class TestAssertingHelpers(unittest.TestCase):
         self.assertEqual(rules(test.replace("super().test_x", "super().setUp")),
                          ["no-assertion"])
 
+    def test_a_function_is_not_mistaken_for_a_method_of_the_same_name(self):
+        self.assertEqual(rules(
+            "def check(x):\n    assert x\n"
+            "class TestX(base.Checks):\n    def test_x(self):\n"
+            "        self.check(1)\n"), ["no-assertion"])
+
+    def test_a_test_that_calls_one_that_runs_the_test_it_replaces(self):
+        self.assertEqual(rules(
+            "class TestX(base.Checks):\n"
+            "    def test_a(self):\n        super().test_a()\n"
+            "    def test_b(self):\n        prepare()\n        self.test_a()\n"), [])
+        self.assertEqual(rules(
+            "class Checks:\n    def test_a(self):\n        run()\n"
+            "class TestX(Checks):\n"
+            "    def test_a(self):\n        super().test_a()\n"
+            "    def test_b(self):\n        self.test_a()\n"), ["no-assertion"] * 2)
+
     def test_a_dead_assertion_beside_a_helper_does_not_fail_the_gate(self):
         findings, _ = analyse_source(
             "def check(x):\n    assert x > 0\n"
